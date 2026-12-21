@@ -23,7 +23,7 @@ import kotlinx.coroutines.flow.*
 
 private const val DURATION_KEY = "xmp.durationMs"
 
-fun Player.displayDuration(fallback: Long = 0L): Long =
+fun Player.displayDuration(fallback: Long = 0L): Long = if(currentMediaItem?.mediaId==LIVE_ID) 0L else
     duration.takeIf { it > 0 }
         ?: currentMediaItem?.mediaMetadata?.extras?.getLong(DURATION_KEY)?.takeIf { it > 0 }
         ?: fallback.coerceAtLeast(0)
@@ -43,7 +43,7 @@ fun Player.displayTime(fallback: Long = 0L): PlaybackTime {
 
 fun Player.displayProgress(fallback: Long = 0L): Float = displayTime(fallback).fraction
 
-private fun durationMetadata(ms: Long) =
+internal fun durationMetadata(ms: Long) =
     android.os.Bundle().apply { if (ms > 0) putLong(DURATION_KEY, ms) }
 
 fun Song.item() =
@@ -960,7 +960,7 @@ class Playback : MediaLibraryService(), Player.Listener {
     private fun buildDeck(focus: Boolean) =
         ExoPlayer.Builder(this, Reactive(this))
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(
+                RadioSource(DefaultMediaSourceFactory(
                     cacheFactory,
                     androidx.media3.extractor
                         .DefaultExtractorsFactory()
@@ -969,7 +969,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                         .setMp3ExtractorFlags(
                             androidx.media3.extractor.mp3.Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING
                         ),
-                )
+                ))
             )
             .setAudioAttributes(AudioAttributes.DEFAULT, focus)
             .setHandleAudioBecomingNoisy(true)

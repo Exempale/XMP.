@@ -1,5 +1,6 @@
 package io.exempale.xmp
 
+
 import android.content.*
 import android.net.*
 import androidx.datastore.preferences.core.*
@@ -272,12 +273,56 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 p.playWhenReady &&
                     p.playbackState == androidx.media3.common.Player.STATE_BUFFERING -> p.pause()
             p.mediaItemCount == 0 -> wave(0)
+            p.currentMediaItem?.mediaId == LIVE_ID -> radioPlay(null)
             else -> {
                 if (p.playbackState == androidx.media3.common.Player.STATE_ENDED)
                     p.seekToDefaultPosition(0)
                 if (p.playbackState == androidx.media3.common.Player.STATE_IDLE) p.prepare()
                 p.play()
             }
+        }
+    }
+
+    internal fun radioPlay(episode: Episode?) {
+        val meta = androidx.media3.common.MediaMetadata.Builder()
+            .setTitle(episode?.name ?: "MEDVED RADIO")
+            .setArtist(episode?.date ?: "Прямой эфир")
+            .setArtworkUri(episode?.art?.let { android.net.Uri.parse(it) })
+            .setExtras(durationMetadata(episode?.ms ?: 0L)).build()
+        val item = androidx.media3.common.MediaItem.Builder()
+            .setMediaId(episode?.id ?: LIVE_ID)
+            .setUri(episode?.url ?: LIVE_URL)
+            .setMediaMetadata(meta).build()
+        controller.value?.repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
+        playMedia(listOf(item), source=if (episode==null) "Радио" else "Подкасты")
+    }
+
+    internal suspend fun radioHistory(song: AirSong, choose: (List<Remote>) -> Unit) {
+        val ticket=++generation
+        val local = (songs.value + device.value).firstOrNull {
+            it.path != null && song.matches(it.track.title,it.track.artist)
+        }
+        if(local != null) {
+            play(listOf(local),source="Радио")
+            return
+        }
+        val results=repo.provider().search(song.query,0).songs
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if(ticket!=generation) return
+        val exact=results.firstOrNull { song.matches(it.title,it.artist) }
+        val item=exact?.let { streamItem(repo,it) }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if(ticket!=generation) return
+        if(item!=null) playMedia(listOf(item),source="Радио")
+        else choose(results.take(8))
+    }
+
+    internal fun radioChoice(remote:Remote) = task {
+        val ticket=++generation
+        val item=streamItem(repo,remote)
+        if(ticket==generation) {
+            if(item!=null) playMedia(listOf(item),source="Радио")
+            else notice.value="Трек недоступен в Яндекс Музыке"
         }
     }
 

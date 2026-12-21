@@ -73,6 +73,7 @@ fun App(vm: Model) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val level by Audio.meter.collectAsStateWithLifecycle()
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    var podcasts by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var modal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var id by remember { mutableStateOf("") }
     var playing by remember { mutableStateOf(false) }
@@ -80,7 +81,9 @@ fun App(vm: Model) {
     val catalog by vm.indexed.collectAsStateWithLifecycle()
     val local = remember(catalog) { catalog.filter { it.path != null } }
     val device by vm.device.collectAsStateWithLifecycle()
-    val song = remember(id, p, catalog, all, device) {
+    val air = radioNow(id == LIVE_ID || (page == 4 && !podcasts && modal.isEmpty()))
+    val live = air.song.takeIf { id == LIVE_ID }
+    val song = remember(id, p, catalog, all, device, live) {
         catalog.find { it.track.id == id }
             ?: all.find { it.track.id == id }
             ?: device.find { it.track.id == id }
@@ -89,12 +92,12 @@ fun App(vm: Model) {
                 Song(
                     Track(
                         id,
-                        meta?.title?.toString()
+                        live?.title ?: meta?.title?.toString()
                             ?: if (id.startsWith("stream-")) "Поток" else "Трек Яндекса",
-                        meta?.artist?.toString().orEmpty(),
+                        live?.artist ?: meta?.artist?.toString().orEmpty(),
                         album = meta?.albumTitle?.toString().orEmpty(),
                         ms = p?.displayDuration() ?: 0L,
-                        art = meta?.artworkUri?.toString(),
+                        art = live?.art ?: meta?.artworkUri?.toString(),
                         remote = id.takeIf { it.startsWith("yd-") }?.removePrefix("yd-"),
                         liked = all.any { it.track.remote == id.removePrefix("yd-") && it.track.liked },
                     ),
@@ -280,6 +283,7 @@ fun App(vm: Model) {
                                     )
                                 1,
                                 2 -> LibraryScreen(vm, all, pg == 1) { page = 1 }
+                                4 -> RadioScreen(vm,p,id,playing,podcasts,air) { podcasts=it }
                                 3 -> Settings(vm, status, all, { modal="stats" }) { modal = "wave" }
                             }
                     }
@@ -353,7 +357,9 @@ fun PlayerScreen(
                 if (Audio.engine?.wave == true && Audio.engine?.mix == YANDEX_WAVE)
                     Text("Я. Волна", fontSize=20.sp,fontWeight=FontWeight.Bold)
                 else if (Audio.engine?.wave == true) WaveTitle(20.dp) else Text(
-                    if (s?.track?.id?.startsWith("stream-") == true) "Аудиопоток"
+                    if (s?.track?.id == LIVE_ID) "MEDVED RADIO"
+                    else if (s?.track?.id?.startsWith("stream-podcast-") == true) "Подкасты"
+                    else if (s?.track?.id?.startsWith("stream-") == true) "Аудиопоток"
                     else "Медиатека",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
@@ -400,9 +406,10 @@ fun PlayerScreen(
                         ArtistLinks(vm,track,p,16)
                     }
                 }
-                HeartButton(s?.track?.liked == true, like)
+                if(s?.track?.id != LIVE_ID && s?.track?.id?.startsWith("stream-podcast-")!=true) HeartButton(s?.track?.liked == true, like)
             }
             Spacer(Modifier.height(6.dp))
+            if (s?.track?.id == LIVE_ID) Text("●  ПРЯМОЙ ЭФИР",color=Red) else {
             PlaybackScrubber(p, timing, drag, { drag = it })
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
@@ -411,6 +418,7 @@ fun PlayerScreen(
                     fontSize = 13.sp,
                 )
                 Text(if (duration > 0) clock(duration) else "—:—", color = Ink, fontSize = 13.sp)
+            }
             }
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 9.dp),

@@ -1,0 +1,123 @@
+package io.exempale.xmp
+
+import java.net.HttpURLConnection
+import java.net.URI
+import java.time.Instant
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+
+internal const val LIVE_ID = "stream-medved"
+internal const val LIVE_URL = "https://air.radiomedved.ru/rm320_main"
+private const val SITE = "https://www.radiomedved.ru"
+
+internal data class AirSong(
+    val title: String,
+    val artist: String,
+    val art: String?,
+    val at: Instant?,
+) {
+    val query
+        get() = artist.replace('/', ' ') + " " + title
+
+    fun matches(name: String, by: String): Boolean {
+        fun key(s: String) = s.lowercase().replace('ё', 'е').filter { it.isLetterOrDigit() }
+        return key(title).isNotEmpty() &&
+            key(title) == key(name) &&
+            key(artist).isNotEmpty() &&
+            key(artist) == key(by)
+    }
+}
+
+internal data class Episode(
+    val id: String,
+    val name: String,
+    val show: String,
+    val date: String,
+    val length: String,
+    val url: String,
+    val art: String?,
+    val description: String,
+) {
+    val ms: Long
+        get() {
+            val parts = length.split(':')
+            if (parts.size !in 2..3 || parts.any { it.toLongOrNull() !in 0L..999L }) return 0L
+            return parts.fold(0L) { sum, n -> sum * 60 + n.toLong() } * 1000
+        }
+}
+
+private fun JsonObject.field(k: String) = get(k)?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+
+private fun JsonObject.rows(k: String) =
+    get(k)?.let { it as? JsonArray }?.mapNotNull { it as? JsonObject }.orEmpty()
+
+private fun String.web(): String? =
+    when {
+        startsWith("/uploads/") -> SITE + this
+        startsWith("https://") -> this
+        else -> null
+    }
+
+internal fun JsonObject.airSong(): AirSong? {
+    if (field("hidden") == "true" || field("title").isBlank()) return null
+    val time = field("played_at").ifEmpty { field("startedAt") }
+    return AirSong(
+        field("title"),
+        field("artist"),
+        field("cover").ifEmpty { field("cover_url") }.web(),
+        runCatching { Instant.parse(time) }.getOrNull(),
+    )
+}
+
+internal fun JsonObject.airHistory(now: AirSong?) =
+    rows("items")
+        .mapNotNull { it.airSong() }
+        .dropWhile {
+            now != null &&
+                it.title == now.title &&
+                it.artist == now.artist &&
+                (it.at == null ||
+                    now.at == null ||
+                    kotlin.math.abs(it.at.epochSecond - now.at.epochSecond) < 10)
+        }
+
+internal fun JsonObject.shows() =
+    rows("items")
+        .filter { it.field("is_hidden") != "true" && it.field("is_coming_soon") != "true" }
+        .flatMap { show ->
+            show.rows("episodes").mapNotNull { e ->
+                val url = e.field("preview_url").web() ?: return@mapNotNull null
+                if (
+                    !url.startsWith(SITE + "/uploads/podcasts/") ||
+                        !url.endsWith(".mp3", true) ||
+                        ".." in url ||
+                        e.field("is_hidden") == "true"
+                )
+                    return@mapNotNull null
+                val title = show.field("title")
+                Episode(
+                    "stream-podcast-" + show.field("id") + "-" + e.field("id"),
+                    title + " · №" + e.field("num"),
+                    title,
+                    e.field("date"),
+                    e.field("duration"),
+                    url,
+                    show.field("image_url").web(),
+                    e.field("description"),
+                )
+            }
+        }
+        .distinctBy { it.id }
+
+internal suspend fun medved(path: String) =
+    withContext(Dispatchers.IO) {
+        val c = URI("$SITE/api/$path").toURL().openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 6000
+            c.readTimeout = 8000
+            c.useCaches = false
+            c.inputStream.bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
+        } finally {
+            c.disconnect()
+        }
+    }

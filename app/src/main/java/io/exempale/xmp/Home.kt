@@ -320,11 +320,11 @@ fun Mini(vm: Model, t: Track, p: MediaController?, playing: Boolean, open: () ->
                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     ArtistLinks(vm,track,p,12)
                     Spacer(Modifier.height(5.dp))
-                    Bar(shown.value, 3, false)
+                    if (t.id == LIVE_ID) Text("● ЭФИР",color=Red,fontSize=10.sp) else Bar(shown.value, 3, false)
                 }
             }
         }
-        HeartButton(t.liked, like)
+        if(t.id != LIVE_ID && !t.id.startsWith("stream-podcast-")) HeartButton(t.liked, like)
         Btn(Icons.Outlined.MoreVert, "Действия", action = more)
         Btn(
             if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
