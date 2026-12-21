@@ -69,6 +69,8 @@ internal fun RadioScreen(
     var retry by remember { mutableIntStateOf(0) }
     var lookup by remember { mutableStateOf<AirSong?>(null) }
     var choices by remember { mutableStateOf<List<Remote>?>(null) }
+    val library by vm.songs.collectAsState()
+    var savingChoice by remember { mutableStateOf(false) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(owner, podcasts, retry, now.takeUnless { podcasts }) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -92,7 +94,7 @@ internal fun RadioScreen(
     LaunchedEffect(lookup) {
         val song = lookup ?: return@LaunchedEffect
         try {
-            vm.radioHistory(song) { choices = it }
+            vm.radioHistory(song) { savingChoice = false; choices = it }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -113,7 +115,7 @@ internal fun RadioScreen(
                         items(rows) { r ->
                             RadioRow(r.title, r.artist, r.cover, false, false) {
                                 choices = null
-                                vm.radioChoice(r)
+                                if (savingChoice) vm.radioSave(r) else vm.radioChoice(r)
                             }
                         }
                     }
@@ -185,6 +187,8 @@ internal fun RadioScreen(
                             now?.art,
                             id == LIVE_ID && playing,
                             false,
+                            favorite = now?.let { song -> { vm.radioLike(song) { savingChoice = true; choices = it } } },
+                            liked = now?.let { vm.radioLiked(it, library) } == true,
                         ) {
                             lookup = null
                             if (id == LIVE_ID && playing) vm.toggle() else vm.radioPlay(null)
@@ -229,6 +233,8 @@ internal fun RadioScreen(
                         song.art,
                         false,
                         lookup == song,
+                        favorite = { vm.radioLike(song) { savingChoice = true; choices = it } },
+                        liked = vm.radioLiked(song, library),
                     ) {
                         lookup = song
                     }
@@ -291,6 +297,8 @@ private fun RadioRow(
     art: String?,
     pause: Boolean,
     busy: Boolean,
+    favorite: (() -> Unit)? = null,
+    liked: Boolean = false,
     action: () -> Unit,
 ) {
     Row(
@@ -324,6 +332,7 @@ private fun RadioRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (favorite != null) HeartButton(liked, favorite)
         Box(
             Modifier.size(40.dp).background(Red.copy(alpha = .14f), CircleShape),
             contentAlignment = Alignment.Center,

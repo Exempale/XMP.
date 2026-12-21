@@ -70,8 +70,8 @@ fun Tabs(page: Int, set: (Int) -> Unit) {
                 Icons.Outlined.GraphicEq,
                 Icons.Outlined.Search,
                 Icons.Outlined.LibraryMusic,
-                Icons.Outlined.Person,
                 Icons.Outlined.Radio,
+                Icons.Outlined.Person,
             )
             .forEachIndexed { i, icon ->
                 Column(
@@ -80,7 +80,7 @@ fun Tabs(page: Int, set: (Int) -> Unit) {
                 ) {
                     Icon(icon, null, tint = if (i == page) Red else Ink)
                     Text(
-                        listOf("Волна", "Поиск", "Медиатека", "Профиль", "Радио")[i],
+                        listOf("Волна", "Поиск", "Медиатека", "Радио", "Профиль")[i],
                         color = if (i == page) Color.White else Ink,
                         fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )

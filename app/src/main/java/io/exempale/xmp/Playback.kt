@@ -1302,7 +1302,19 @@ class Playback : MediaLibraryService(), Player.Listener {
             session
         else null
 
+    private fun savePodcast(id: String?, position: Long) {
+        if (id?.startsWith("stream-podcast-") == true)
+            getSharedPreferences("podcast_positions", 0).edit().putLong(id, position.coerceAtLeast(0L)).apply()
+    }
+
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        if (oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId)
+            savePodcast(oldPosition.mediaItem?.mediaId, oldPosition.positionMs)
+        else savePodcast(newPosition.mediaItem?.mediaId, newPosition.positionMs)
+    }
+
     private fun save() {
+        savePodcast(player.currentMediaItem?.mediaId, if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition)
         if (
             player.currentMediaItem?.mediaId?.let {
                 // Ссылки стримов короткоживущие — очередь из них не восстанавливаем.

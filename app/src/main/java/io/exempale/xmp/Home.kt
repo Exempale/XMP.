@@ -324,7 +324,7 @@ fun Mini(vm: Model, t: Track, p: MediaController?, playing: Boolean, open: () ->
                 }
             }
         }
-        if(t.id != LIVE_ID && !t.id.startsWith("stream-podcast-")) HeartButton(t.liked, like)
+        if(!t.id.startsWith("stream-podcast-")) HeartButton(t.liked, like)
         Btn(Icons.Outlined.MoreVert, "Действия", action = more)
         Btn(
             if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,

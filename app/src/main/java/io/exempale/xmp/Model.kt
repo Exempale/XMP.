@@ -136,8 +136,12 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     fun collectRemote(r: io.exempale.provider.Remote) = task {
+        saveRemote(r, false)
+    }
+
+    private suspend fun saveRemote(r: Remote, forceLike: Boolean) {
         val track = repo.db.withTransaction {
-            val liked = dao.byRemote(r.id)?.liked != true
+            val liked = forceLike || dao.byRemote(r.id)?.liked != true
             dao.queue(PendingSyncAction(r.id, liked))
             repo.merge(r, liked)
         }
@@ -283,6 +287,26 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         }
     }
 
+    internal fun radioLiked(song: AirSong, library: List<Song>) =
+        library.any { it.track.liked && song.matches(it.track.title, it.track.artist) }
+
+    internal fun radioLike(song: AirSong, choose: (List<Remote>) -> Unit = {}) = task {
+        val existing = songs.value.firstOrNull { song.matches(it.track.title, it.track.artist) }
+        if (existing?.track?.remote != null) {
+            saveRemote(existing.track.asRemote(), true)
+        } else if (existing != null && existing.path != null) {
+            if (!existing.track.liked) repo.like(existing.track)
+        } else {
+            val matches = repo.provider().search(song.query, 0).songs
+            val exact = matches.firstOrNull { song.matches(it.title, it.artist) }
+            if (exact != null) saveRemote(exact, true)
+            else if (matches.isEmpty()) notice.value = "Трек не найден в Яндекс Музыке"
+            else choose(matches.take(8))
+        }
+    }
+
+    internal fun radioSave(remote: Remote) = task { saveRemote(remote, true) }
+
     internal fun radioPlay(episode: Episode?) {
         val meta = androidx.media3.common.MediaMetadata.Builder()
             .setTitle(episode?.name ?: "MEDVED RADIO")
@@ -294,7 +318,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             .setUri(episode?.url ?: LIVE_URL)
             .setMediaMetadata(meta).build()
         controller.value?.repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
-        playMedia(listOf(item), source=if (episode==null) "Радио" else "Подкасты")
+        playMedia(listOf(item), source=if (episode==null) "Радио" else "Подкасты", position=episode?.let { c.getSharedPreferences("podcast_positions",0).getLong(it.id,0L).coerceIn(0L,(it.ms-1).coerceAtLeast(0L)) } ?: 0L)
     }
 
     internal suspend fun radioHistory(song: AirSong, choose: (List<Remote>) -> Unit) {
@@ -541,6 +565,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         start: Int = 0,
         wave: Boolean = false,
         source:String="Медиатека",
+        position: Long = 0L,
     ) {
         if (!wave) {
             generation++
@@ -553,7 +578,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         ready { p ->
             if (!wave) Audio.engine?.configureWave(null, 0)
             Audio.engine?.playbackSource=source
-            p.setMediaItems(items, start.coerceIn(items.indices), 0L)
+            p.setMediaItems(items, start.coerceIn(items.indices), position)
             p.prepare()
             p.play()
         }

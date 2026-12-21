@@ -81,7 +81,7 @@ fun App(vm: Model) {
     val catalog by vm.indexed.collectAsStateWithLifecycle()
     val local = remember(catalog) { catalog.filter { it.path != null } }
     val device by vm.device.collectAsStateWithLifecycle()
-    val air = radioNow(id == LIVE_ID || (page == 4 && !podcasts && modal.isEmpty()))
+    val air = radioNow(id == LIVE_ID || (page == 3 && !podcasts && modal.isEmpty()))
     val live = air.song.takeIf { id == LIVE_ID }
     val song = remember(id, p, catalog, all, device, live) {
         catalog.find { it.track.id == id }
@@ -99,7 +99,7 @@ fun App(vm: Model) {
                         ms = p?.displayDuration() ?: 0L,
                         art = live?.art ?: meta?.artworkUri?.toString(),
                         remote = id.takeIf { it.startsWith("yd-") }?.removePrefix("yd-"),
-                        liked = all.any { it.track.remote == id.removePrefix("yd-") && it.track.liked },
+                        liked = live?.let { vm.radioLiked(it, all) } ?: all.any { it.track.remote == id.removePrefix("yd-") && it.track.liked },
                     ),
                     null,
                     null,
@@ -168,6 +168,7 @@ fun App(vm: Model) {
     val onboard = !authenticated && (!skip || loginPromptRequired)
     BackHandler(modal != "" || page != 0) { if (modal != "") modal = "" else page = 0 }
     fun like() {
+        if (id == LIVE_ID) { live?.let { vm.radioLike(it) { vm.notice.value = "Выберите версию трека во вкладке Радио" } }; return }
         if (id.startsWith("device-")) {
             song?.path?.let { vm.load(listOf(android.net.Uri.parse(it)), false, "♥") }
             return
@@ -205,7 +206,7 @@ fun App(vm: Model) {
     }
     fun action(key: String) {
         when (key) {
-            "sync" -> page = 3
+            "sync" -> page = 4
             "search" -> page = 1
             "open" -> if (t == null) page = 2 else modal = "player"
             "like" -> like()
@@ -253,7 +254,7 @@ fun App(vm: Model) {
                         ob -> Onboard(
                             vm,
                             skip = { vm.dismissLogin() },
-                            profile = { page = 3; vm.dismissLogin() },
+                            profile = { page = 4; vm.dismissLogin() },
                         )
                         m == "stats" -> Statistics(vm,all) { modal="" }
                         m == "wave" ->
@@ -283,8 +284,8 @@ fun App(vm: Model) {
                                     )
                                 1,
                                 2 -> LibraryScreen(vm, all, pg == 1) { page = 1 }
-                                4 -> RadioScreen(vm,p,id,playing,podcasts,air) { podcasts=it }
-                                3 -> Settings(vm, status, all, { modal="stats" }) { modal = "wave" }
+                                3 -> RadioScreen(vm,p,id,playing,podcasts,air) { podcasts=it }
+                                4 -> Settings(vm, status, all, { modal="stats" }) { modal = "wave" }
                             }
                     }
                 }
@@ -406,7 +407,7 @@ fun PlayerScreen(
                         ArtistLinks(vm,track,p,16)
                     }
                 }
-                if(s?.track?.id != LIVE_ID && s?.track?.id?.startsWith("stream-podcast-")!=true) HeartButton(s?.track?.liked == true, like)
+                if(s?.track?.id?.startsWith("stream-podcast-")!=true) HeartButton(s?.track?.liked == true, like)
             }
             Spacer(Modifier.height(6.dp))
             if (s?.track?.id == LIVE_ID) Text("●  ПРЯМОЙ ЭФИР",color=Red) else {
