@@ -415,6 +415,17 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     private var generation = 0
 
+    fun seededWave(tracks:List<Song>, title:String) {
+        if(tracks.isEmpty()) return
+        val ticket=++generation
+        ready {
+            if(ticket==generation){
+                Audio.engine?.namedProfile=title
+                Audio.engine?.startWave(profile.value,-2,seeds=tracks)
+            }
+        }
+    }
+
     fun artistWave(artist: Performer) {
         val current = ++generation
         ready {

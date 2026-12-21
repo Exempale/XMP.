@@ -31,11 +31,11 @@ import coil.compose.AsyncImage
 import kotlin.math.*
 
 val Line = Color(0xff393939)
-val Ruby = Color(0xfff0182c)
+val Ruby get() = Red
 
 fun Modifier.pane(radius: Int = 18, selected: Boolean = false) =
     clip(RoundedCornerShape(radius.dp))
-        .background(Brush.linearGradient(listOf(Color(0xff101010), Color(0xff050505))))
+        .background(Brush.linearGradient(listOf(Panel, AppBlack)))
         .border(
             if (selected) 2.dp else 1.dp,
             if (selected) Ruby else Line,
@@ -57,6 +57,7 @@ fun Field(active: Boolean, seed: Int, level: Float) {
         }
     }
     Canvas(Modifier.fillMaxSize()) {
+        val accent = Red
         val a = t + phase
         val intensity = if (active) level.coerceIn(0f, 1f) else 0f
         for (k in 0..1) for (i in 0..74) {
@@ -79,7 +80,7 @@ fun Field(active: Boolean, seed: Int, level: Float) {
                 val f = (1 - abs(w)).pow(1.26f) * (.68f + .28f * cos(l * 2.05f - a))
                 val red = xx + .12f * sin(l * 2 + a) + .08f * w > .54f
                 drawCircle(
-                    (if (red) Color(0xffff081e) else Color.White).copy(
+                    (if (red) accent else Color.White).copy(
                         alpha = (.035f + f).coerceAtMost(1f)
                     ),
                     (.36f + f * (.83f + intensity * .61f)).dp.toPx(),

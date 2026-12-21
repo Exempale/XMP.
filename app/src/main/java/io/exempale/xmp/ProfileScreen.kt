@@ -186,6 +186,7 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
         Box(Modifier.fillMaxWidth().pane(20).padding(horizontal=14.dp)) {
             ProfileRow(Icons.Outlined.BarChart,"Статистика","Мои итоги и история",false,statsOpen)
         }
+        PersonalSettings(vm,config)
         UpdatePanel(vm)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             MetricCard(
@@ -453,7 +454,7 @@ private fun ProfileRow(
 }
 
 @Composable
-private fun ProfileSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+internal fun ProfileSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,

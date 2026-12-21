@@ -359,6 +359,9 @@ fun PlaylistsTab(
             overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Bold,
         )
+        if(tracks.isNotEmpty()) Btn(Icons.Outlined.GraphicEq, "Волна по плейлисту",Red) {
+            vm.seededWave(tracks,name)
+        }
         Btn(Icons.Outlined.Edit, "Изменить плейлист") { editing = true }
     }
     TextButton({

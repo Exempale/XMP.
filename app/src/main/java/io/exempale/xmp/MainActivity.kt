@@ -219,7 +219,8 @@ fun App(vm: Model) {
             }
         }
     }
-    Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
+    ThemeSync(vm,t?.art)
+    Surface(color = AppBlack, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding()) {
             if (notice != "" || error != "")
                 Text(

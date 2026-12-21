@@ -155,7 +155,11 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
                         Icon(Icons.Outlined.ChevronRight, null, tint = Ink)
                 }
             }
-                Action(Icons.Outlined.Tune, "Характеристики трека") { dialog = "features" }
+            Action(Icons.Outlined.GraphicEq, "Волна по треку") {
+                vm.seededWave(listOf(song),t.title)
+                close()
+            }
+            Action(Icons.Outlined.Tune, "Характеристики трека") { dialog = "features" }
             if (device)
                 Action(Icons.Outlined.Add, "Импортировать") {
                     vm.load(listOf(android.net.Uri.parse(song.path)), false, "")

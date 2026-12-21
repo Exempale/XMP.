@@ -65,7 +65,7 @@ fun Btn(icon: ImageVector, name: String, tint: Color = Color.White, action: () -
 
 @Composable
 fun Tabs(page: Int, set: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().background(Color.Black).padding(vertical = 13.dp)) {
+    Row(Modifier.fillMaxWidth().background(AppBlack).padding(vertical = 13.dp)) {
         listOf(
                 Icons.Outlined.GraphicEq,
                 Icons.Outlined.Search,

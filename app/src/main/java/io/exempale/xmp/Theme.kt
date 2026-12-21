@@ -10,6 +10,7 @@ class Xmp : android.app.Application() {
 
     override fun onCreate() {
         super.onCreate()
+        startSnapshots(repo)
         // Previous releases could store a token supplied at build time. Its origin was not
         // recorded.
         // Require an explicit login once after the upgrade, preserving the account's library and
@@ -26,15 +27,18 @@ class Xmp : android.app.Application() {
     }
 }
 
-val Red = Color(0xFFFF3030)
-val Panel = Color(0xFF171717)
+val accentState = androidx.compose.runtime.mutableStateOf(Color(0xFFFF3030))
+val oledState = androidx.compose.runtime.mutableStateOf(false)
+val Red get() = accentState.value
+val AppBlack get() = if(oledState.value) Color.Black else Color(0xff0b0b0e)
+val Panel get() = if(oledState.value) Color(0xff0c0c0c) else Color(0xFF171717)
 val Ink = Color(0xFFAAAAAA)
-val colors =
+val colors get() =
     darkColorScheme(
         primary = Red,
         onPrimary = Color.White,
         surface = Panel,
-        background = Color.Black,
+        background = AppBlack,
         onBackground = Color.White,
         onSurface = Color.White,
     )

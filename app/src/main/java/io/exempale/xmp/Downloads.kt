@@ -350,6 +350,7 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                         dao.pref(UserPreference("source:${current.id}", hash))
                     }
                     dao.progress(id, "Готово", bytes)
+                    keepLyrics(c,track)
                     part.delete()
                     dir.delete()
                     analyzeLater(c)

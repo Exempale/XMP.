@@ -39,9 +39,10 @@ fun TrackTransition(track: Track?, modifier: Modifier, content: @Composable (Tra
         contentKey = { it?.id },
         transitionSpec = {
             val direction = if (targetState?.id == reverseTarget) -1 else 1
-            (slideInHorizontally(tween(240)) { direction * it / 4 } + fadeIn(tween(190))).togetherWith(
-                slideOutHorizontally(tween(160)) { -direction * it / 4 } + fadeOut(tween(130))
-            )
+            (slideInHorizontally(tween(240)) { direction * it / 4 } + fadeIn(tween(190)))
+                .togetherWith(
+                    slideOutHorizontally(tween(160)) { -direction * it / 4 } + fadeOut(tween(130))
+                )
         },
         label = "Track",
     ) {
@@ -49,12 +50,47 @@ fun TrackTransition(track: Track?, modifier: Modifier, content: @Composable (Tra
     }
 }
 
-private data class Verse(val time: Long?, val words: String)
+@kotlinx.serialization.Serializable private data class Verse(val time: Long?, val words: String)
 
 private val stamp = Regex("""\[(\d+):(\d{2})(?:[.:](\d{1,3}))?]""")
 private val cache = android.util.LruCache<String, List<Verse>>(30)
 
-private fun loadWords(t: Track): List<Verse> {
+private fun loadWords(context: android.content.Context, t: Track): List<Verse> {
+    val identity = t.remote?.let { "yd-$it" } ?: t.id
+    val key = digest(identity.toByteArray())
+    cache.get(key)?.let {
+        return it
+    }
+    val folder = java.io.File(context.filesDir, "lyrics").apply { mkdirs() }
+    val file = java.io.File(folder, key)
+    val json = kotlinx.serialization.json.Json
+    val format = kotlinx.serialization.builtins.ListSerializer(Verse.serializer())
+    if (file.isFile)
+        runCatching { json.decodeFromString(format, file.readText()) }
+            .getOrNull()
+            ?.let {
+                cache.put(key, it)
+                return it
+            }
+    val lines = fetchWords(t)
+    if (lines.isNotEmpty()) {
+        val temp = java.io.File.createTempFile("lrc", ".tmp", folder)
+        try {
+            temp.writeText(json.encodeToString(format, lines))
+            check(temp.renameTo(file))
+        } finally {
+            temp.delete()
+        }
+        cache.put(key, lines)
+    }
+    return lines
+}
+
+fun keepLyrics(context: android.content.Context, track: Track) {
+    runCatching { loadWords(context, track) }
+}
+
+private fun fetchWords(t: Track): List<Verse> {
     val url =
         Uri.parse("https://lrclib.net/api/search")
             .buildUpon()
@@ -62,14 +98,10 @@ private fun loadWords(t: Track): List<Verse> {
             .appendQueryParameter("track_name", t.title)
             .build()
             .toString()
-    val key = url + "#" + t.ms
-    cache.get(key)?.let {
-        return it
-    }
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 4500
     connection.readTimeout = 6500
-    connection.setRequestProperty("User-Agent", "XMP/0.20 Android")
+    connection.setRequestProperty("User-Agent", "XMP/0.25 Android")
     val rows =
         try {
             JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
@@ -113,13 +145,9 @@ private fun loadWords(t: Track): List<Verse> {
                 }
                 .filter { it.words.isNotBlank() }
                 .sortedBy { it.time }
-        if (verses.isNotEmpty()) return verses.also { cache.put(key, it) }
+        if (verses.isNotEmpty()) return verses
     }
-    return plain
-        .lines()
-        .filter { it.isNotBlank() }
-        .map { Verse(null, it) }
-        .also { if (it.isNotEmpty()) cache.put(key, it) }
+    return plain.lines().filter { it.isNotBlank() }.map { Verse(null, it) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -274,13 +302,14 @@ fun PlayerTools(
 
 @Composable
 private fun Words(track: Track, player: Player, pos: Long) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var retry by remember { mutableIntStateOf(0) }
     var lines by remember { mutableStateOf<List<Verse>?>(null) }
     var error by remember { mutableStateOf(false) }
     LaunchedEffect(track.id, track.ms, retry) {
         error = false
         try {
-            lines = withContext(Dispatchers.IO) { loadWords(track) }
+            lines = withContext(Dispatchers.IO) { loadWords(context, track) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
