@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
@@ -19,7 +21,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -130,10 +134,15 @@ fun ArtistOverlay(vm: Model, initial: Performer, library: List<Song>) {
 }
 
 @Composable
-fun FollowedArtists(vm: Model, search: () -> Unit) {
+fun FollowedArtists(vm: Model, search: () -> Unit, query: String = "") {
     val followed by vm.followed.collectAsStateWithLifecycle()
-    LazyColumn(Modifier.fillMaxSize()) {
-        if (followed.isEmpty())
+    val visible = remember(followed, query) { filterLibraryItems(followed, query) { it.name } }
+    val state = rememberLazyListState()
+    LaunchedEffect(query) { state.scrollToItem(0) }
+    LazyColumn(Modifier.fillMaxSize(), state = state) {
+        if (visible.isEmpty() && query.isNotBlank())
+            item { Text("Артисты не найдены", Modifier.padding(vertical = 16.dp), color = Ink) }
+        if (followed.isEmpty() && query.isBlank())
             item {
                 Text(
                     "Здесь появятся артисты, на которых ты подпишешься.",
@@ -142,7 +151,7 @@ fun FollowedArtists(vm: Model, search: () -> Unit) {
                 )
                 Button(search) { Text("Найти артиста") }
             }
-        items(followed, key = { it.id }) { row ->
+        items(visible, key = { it.id }) { row ->
             val artist =
                 Performer(row.id.takeUnless { it.startsWith("local:") }, row.name, row.photo)
             ArtistRow(artist) { vm.artistView.value = artist }
@@ -287,11 +296,24 @@ fun PlaylistsTab(
     library: List<Song>,
     lists: List<Playlist>,
     links: List<PlaylistTrack>,
+    libraryQuery: String = "",
+    onOpen: () -> Unit = {},
 ) {
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(selected, adding) { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val scroll = rememberLazyListState()
+    LaunchedEffect(query, libraryQuery, selected, adding) { scroll.scrollToItem(0) }
+    fun back() {
+        focus.clearFocus()
+        when {
+            query.isNotEmpty() -> query = ""
+            adding -> adding = false
+            else -> selected = null
+        }
+    }
     val playlist = lists.find { it.name == selected }
     val indexed = remember(library) { library.associateBy { it.track.id } }
     val grouped = remember(links) { links.groupBy { it.list } }
@@ -299,9 +321,10 @@ fun PlaylistsTab(
         remember(indexed, grouped, selected) {
             grouped[selected].orEmpty().mapNotNull { indexed[it.id] }
         }
-    BackHandler(selected != null) { if (adding) adding = false else selected = null }
+    BackHandler(selected != null) { back() }
     if (editing)
         PlaylistEditor(vm, playlist, { editing = false }) {
+            onOpen()
             selected = it
             editing = false
         }
@@ -315,12 +338,24 @@ fun PlaylistsTab(
         ) {
             Text("+ Создать плейлист")
         }
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(lists, key = { it.name }) { list ->
+        val visibleLists =
+            remember(lists, libraryQuery) { filterLibraryItems(lists, libraryQuery) { it.name } }
+        LazyColumn(Modifier.fillMaxSize(), state = scroll) {
+            if (visibleLists.isEmpty())
+                item {
+                    Text(
+                        if (libraryQuery.isNotBlank()) "Плейлисты не найдены"
+                        else "Создай свой первый плейлист",
+                        Modifier.padding(vertical = 16.dp),
+                        color = Ink,
+                    )
+                }
+            items(visibleLists, key = { it.name }) { list ->
                 val entries = grouped[list.name].orEmpty()
                 Row(
                     Modifier.fillMaxWidth()
                         .clickable {
+                            onOpen()
                             selected = list.name
                             adding = false
                         }
@@ -348,9 +383,7 @@ fun PlaylistsTab(
     }
     val name = playlist.name
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Btn(Icons.AutoMirrored.Outlined.ArrowBack, "Назад") {
-            if (adding) adding = false else selected = null
-        }
+        Btn(Icons.AutoMirrored.Outlined.ArrowBack, "Назад") { back() }
         ListArt(playlist.cover ?: tracks.firstOrNull()?.track?.art, 46)
         Text(
             name,
@@ -359,9 +392,8 @@ fun PlaylistsTab(
             overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Bold,
         )
-        if(tracks.isNotEmpty()) Btn(Icons.Outlined.GraphicEq, "Волна по плейлисту",Red) {
-            vm.seededWave(tracks,name)
-        }
+        if (tracks.isNotEmpty())
+            Btn(Icons.Outlined.GraphicEq, "Волна по плейлисту", Red) { vm.seededWave(tracks, name) }
         Btn(Icons.Outlined.Edit, "Изменить плейлист") { editing = true }
     }
     TextButton({
@@ -370,30 +402,45 @@ fun PlaylistsTab(
     }) {
         Text(if (adding) "Готово" else "+ Добавить треки", color = Red)
     }
-    if (adding)
-        OutlinedTextField(
-            query,
-            { query = it },
-            Modifier.fillMaxWidth(),
-            placeholder = { Text("Поиск по медиатеке") },
-            singleLine = true,
-        )
+    OutlinedTextField(
+        query,
+        { query = it },
+        Modifier.fillMaxWidth(),
+        placeholder = {
+            Text(if (adding) "Поиск по медиатеке" else "Поиск в плейлисте", fontSize = 14.sp)
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(18.dp),
+        leadingIcon = { Icon(Icons.Outlined.Search, null, tint = Ink) },
+        trailingIcon = {
+            if (query.isNotEmpty()) Btn(Icons.Outlined.Close, "Очистить") { query = "" }
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+    )
     val ids = remember(tracks) { tracks.map { it.track.id }.toSet() }
+    val positions = remember(tracks) { tracks.mapIndexed { i, s -> s.track.id to i }.toMap() }
     val rows =
         remember(adding, tracks, library, query) {
-            if (!adding) tracks
-            else
-                library.filter {
-                    !it.track.id.startsWith("device-") &&
-                        (it.track.title + " " + it.track.artist).contains(query, true)
-                }
+            filterSavedTracks(
+                if (adding) library.filterNot { it.track.id.startsWith("device-") } else tracks,
+                query,
+            )
         }
+    if (query.isNotBlank())
+        Text(
+            "Найдено · " + rows.size,
+            color = Ink,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(vertical = 6.dp),
+        )
     key(adding, name) {
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = scroll) {
             if (rows.isEmpty())
                 item {
                     Text(
-                        if (adding) "Добавь трек через меню ⋮ в поиске или импортируй файл."
+                        if (query.isNotBlank()) "Треки не найдены"
+                        else if (adding) "Добавь трек через меню ⋮ в поиске или импортируй файл."
                         else "В плейлисте пока нет треков",
                         Modifier.padding(vertical = 14.dp),
                         color = Ink,
@@ -407,6 +454,7 @@ fun PlaylistsTab(
                 ) {
                     Row(
                         Modifier.weight(1f).clickable {
+                            focus.clearFocus()
                             if (!adding && (song.path != null || t.remote != null))
                                 vm.playPlaylist(rows, index)
                             else if (song.path != null)
@@ -432,19 +480,21 @@ fun PlaylistsTab(
                         }
                     }
                     if (!adding) {
+                        val position = positions[t.id] ?: -1
                         Btn(
                             Icons.Outlined.KeyboardArrowUp,
                             "Выше",
-                            if (index > 0) Color.White else Ink,
+                            if (position > 0) Color.White else Ink,
                         ) {
-                            if (index > 0) vm.task { vm.moveSong(name, t.id, -1) }
+                            if (position > 0) vm.task { vm.moveSong(name, t.id, -1) }
                         }
                         Btn(
                             Icons.Outlined.KeyboardArrowDown,
                             "Ниже",
-                            if (index < rows.lastIndex) Color.White else Ink,
+                            if (position in 0 until tracks.lastIndex) Color.White else Ink,
                         ) {
-                            if (index < rows.lastIndex) vm.task { vm.moveSong(name, t.id, 1) }
+                            if (position in 0 until tracks.lastIndex)
+                                vm.task { vm.moveSong(name, t.id, 1) }
                         }
                     }
                     if (t.id in ids)

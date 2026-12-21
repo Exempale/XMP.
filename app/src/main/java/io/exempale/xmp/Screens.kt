@@ -30,15 +30,17 @@ import kotlin.math.*
 private fun String.searchForm() = lowercase().replace('ё','е')
 private val wordSeparator = Regex("""\s+""")
 
-internal fun filterSavedTracks(rows: List<Song>, query: String): List<Song> {
+internal fun <T> filterLibraryItems(rows: List<T>, query: String, text: (T) -> String): List<T> {
     if (query.isBlank()) return rows
     val terms = query.trim().searchForm().split(wordSeparator)
-    return rows.filter { song ->
-        val t = song.track
-        val text = "${t.title} ${t.artist} ${t.album}".searchForm()
-        terms.all { it in text }
+    return rows.filter { item ->
+        val normalized = text(item).searchForm()
+        terms.all { it in normalized }
     }
 }
+
+internal fun filterSavedTracks(rows: List<Song>, query: String): List<Song> =
+    filterLibraryItems(rows, query) { "${it.track.title} ${it.track.artist} ${it.track.album}" }
 
 @Composable
 fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () -> Unit = {}) {
@@ -54,7 +56,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
         query = ""
     }
     BackHandler(finding) { closeSearch() }
-    LaunchedEffect(query, finding) {
+    LaunchedEffect(query, finding, tab) {
         if (finding) scroll.scrollToItem(0)
     }
     var list by rememberSaveable(search) { mutableStateOf("") }
@@ -63,6 +65,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
     var sortMenu by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<Song?>(null) }
     val lists by vm.lists.collectAsStateWithLifecycle()
+    val artists by vm.followed.collectAsStateWithLifecycle()
     val links by vm.links.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val permission =
@@ -101,7 +104,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier.weight(1f).focusRequester(requester),
-                    placeholder = { Text("Трек, артист или альбом", fontSize = 14.sp) },
+                    placeholder = { Text(listOf("Трек, артист или альбом","Имя артиста","Название плейлиста")[tab], fontSize = 14.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(18.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -111,7 +114,17 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                     },
                 )
             }
-            Text((if (list == "♥") "Любимые" else "Мои треки") + " · " + visible.size,
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(listOf("Треки","Артисты","Плейлисты")) { index,title ->
+                    FilterChip(tab==index,{ focus.clearFocus(); query=""; tab=index },{Text(title)},shape=CircleShape)
+                }
+            }
+            val count = when(tab) {
+                1 -> filterLibraryItems(artists,query) {it.name}.size
+                2 -> filterLibraryItems(lists,query) {it.name}.size
+                else -> visible.size
+            }
+            Text(listOf(if (list == "♥") "Любимые" else "Мои треки","Артисты","Плейлисты")[tab] + " · " + count,
                 Modifier.padding(vertical = 8.dp), color = Ink, fontSize = 13.sp)
         } else if (!search) {
             Box(Modifier.fillMaxWidth()) {
@@ -120,8 +133,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                     Row(Modifier.fillMaxWidth().height(54.dp), verticalAlignment = Alignment.CenterVertically) {
                         Logo()
                         Spacer(Modifier.weight(1f))
-                        Btn(Icons.Outlined.Search, "Поиск по моим трекам") {
-                            tab = 0
+                        Btn(Icons.Outlined.Search, "Поиск в медиатеке") {
                             finding = true
                         }
                         Box {
@@ -168,8 +180,8 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
         } else {
             SearchPage(vm, playable, { ask.launch(permission) }, { vm.selected.value = it })
         }
-        if (!search && tab==1) FollowedArtists(vm,openSearch)
-        if (!search && tab==2) PlaylistsTab(vm,playable,lists,links)
+        if (!search && tab==1) FollowedArtists(vm,openSearch,query)
+        if (!search && tab==2) PlaylistsTab(vm,playable,lists,links,query,::closeSearch)
         if (!search && tab==0) LazyColumn(state = scroll) {
                 if (visible.isEmpty())
                     item {
