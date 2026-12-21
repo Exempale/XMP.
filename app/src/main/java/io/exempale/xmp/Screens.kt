@@ -12,6 +12,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
@@ -20,10 +27,37 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.*
 
+private fun String.searchForm() = lowercase().replace('ё','е')
+private val wordSeparator = Regex("""\s+""")
+
+internal fun filterSavedTracks(rows: List<Song>, query: String): List<Song> {
+    if (query.isBlank()) return rows
+    val terms = query.trim().searchForm().split(wordSeparator)
+    return rows.filter { song ->
+        val t = song.track
+        val text = "${t.title} ${t.artist} ${t.album}".searchForm()
+        terms.all { it in text }
+    }
+}
+
 @Composable
 fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () -> Unit = {}) {
     var tab by androidx.compose.runtime.saveable.rememberSaveable(search) { mutableIntStateOf(0) }
-    var list by remember(search) { mutableStateOf("") }
+    var finding by rememberSaveable(search) { mutableStateOf(false) }
+    var query by rememberSaveable(search) { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val requester = remember { FocusRequester() }
+    val scroll = rememberLazyListState()
+    fun closeSearch() {
+        focus.clearFocus()
+        finding = false
+        query = ""
+    }
+    BackHandler(finding) { closeSearch() }
+    LaunchedEffect(query, finding) {
+        if (finding) scroll.scrollToItem(0)
+    }
+    var list by rememberSaveable(search) { mutableStateOf("") }
     var sort by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -47,7 +81,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
             if (it != null) vm.load(listOf(it), true, target)
         }
     val playable by vm.indexed.collectAsStateWithLifecycle()
-    val visible =
+    val sorted =
         remember(all, playable, list, links, sort) {
             val ids = links.filter { it.list == list }.map { it.id }.toSet()
             val indexed = playable.associateBy { it.track.id }
@@ -57,15 +91,39 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                     list == "" || list == "♥" && t.liked || t.id in ids
                 }.let { songs -> when (sort) { 1 -> songs.sortedBy { it.track.title.lowercase() }; 2 -> songs.sortedBy { it.track.artist.lowercase() }; else -> songs } }
         }
+    val visible = remember(sorted, query) { filterSavedTracks(sorted, query) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        if (!search) {
+        if (finding) {
+            LaunchedEffect(Unit) { requester.requestFocus() }
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Btn(Icons.Outlined.KeyboardArrowLeft, "К медиатеке", action = ::closeSearch)
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.weight(1f).focusRequester(requester),
+                    placeholder = { Text("Трек, артист или альбом", fontSize = 14.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(18.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                    trailingIcon = {
+                        if (query.isNotEmpty()) Btn(Icons.Outlined.Close, "Очистить") { query = "" }
+                    },
+                )
+            }
+            Text((if (list == "♥") "Любимые" else "Мои треки") + " · " + visible.size,
+                Modifier.padding(vertical = 8.dp), color = Ink, fontSize = 13.sp)
+        } else if (!search) {
             Box(Modifier.fillMaxWidth()) {
                 LibraryDots(Modifier.matchParentSize())
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().height(54.dp), verticalAlignment = Alignment.CenterVertically) {
                         Logo()
                         Spacer(Modifier.weight(1f))
-                        Btn(Icons.Outlined.Search, "Поиск", action = openSearch)
+                        Btn(Icons.Outlined.Search, "Поиск по моим трекам") {
+                            tab = 0
+                            finding = true
+                        }
                         Box {
                             Btn(Icons.Outlined.MoreVert, "Меню") { menu = true }
                             DropdownMenu(menu, { menu = false }) {
@@ -112,11 +170,13 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
         }
         if (!search && tab==1) FollowedArtists(vm,openSearch)
         if (!search && tab==2) PlaylistsTab(vm,playable,lists,links)
-        if (!search && tab==0) LazyColumn {
+        if (!search && tab==0) LazyColumn(state = scroll) {
                 if (visible.isEmpty())
                     item {
                         Text(
-                            "Добавьте аудио через «Файлы» или «Папка».",
+                            if (query.isNotBlank()) "В сохранённых треках совпадений нет"
+                            else if (list == "♥") "В избранном пока нет треков"
+                            else "Добавьте аудио через «Файлы» или «Папка».",
                             Modifier.padding(vertical = 24.dp),
                             color = Ink,
                         )
@@ -130,7 +190,11 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                             .clip(RoundedCornerShape(18.dp))
                             .border(1.dp, androidx.compose.ui.graphics.Color(0xff202020), RoundedCornerShape(18.dp))
                             .clickable {
-                                if (s.path == null && s.track.remote != null) vm.playRemoteSong(s)
+                                if (finding && (s.path != null || t.remote != null)) {
+                                    focus.clearFocus()
+                                    vm.playPlaylist(visible, i)
+                                }
+                                else if (s.path == null && s.track.remote != null) vm.playRemoteSong(s)
                                 else if (s.path == null) edit = s
                                 else vm.play(visible.filter { it.path != null }, visible.take(i).count { it.path != null })
                             }

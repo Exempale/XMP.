@@ -10,6 +10,16 @@ class WaveChecks {
     val r = Remote("34", "One", "Artist", "", null, 50000, null, null)
 
     @Test
+    fun savedTracksSearch() {
+        val song = s.copy(track = t.copy(title = "Огонёк", album = "Ночь"))
+        val rows = listOf(s, song)
+        assertEquals(listOf(song), filterSavedTracks(rows, "  НОЧЬ  artist огонек "))
+        assertEquals(rows, filterSavedTracks(rows, "Artist"))
+        assertEquals(rows, filterSavedTracks(rows, " "))
+        assertTrue(filterSavedTracks(rows, "нет такого").isEmpty())
+    }
+
+    @Test
     fun exactConfirmation() {
         val actions =
             listOf(
