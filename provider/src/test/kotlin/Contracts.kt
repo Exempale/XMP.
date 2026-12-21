@@ -129,6 +129,14 @@ class Contracts {
     }
 
     @Test
+    fun yandexWaveContinuationKeepsServiceOrder() = runBlocking {
+        val a = api("""{"sequence":[{"track":{"id":8,"title":"C"}},{"track":{"id":3,"title":"A"}}]}""")
+        assertEquals(listOf("8","3"),a.wave("7").map { it.id })
+        assertEquals("/rotor/station/user:onyourwave/tracks",requests.single().url.encodedPath)
+        assertEquals("7",requests.single().url.queryParameter("queue"))
+    }
+
+    @Test
     fun playlistResolution() = runBlocking {
         val a =
             api(

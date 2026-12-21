@@ -181,6 +181,8 @@ suspend fun streamItems(
         .filterNotNull()
 }
 
+internal const val YANDEX_WAVE = -3
+
 object Audio {
     var engine: Playback? = null
     val error = MutableStateFlow("")
@@ -321,6 +323,17 @@ class Playback : MediaLibraryService(), Player.Listener {
             .take(limit)
     }
 
+    private suspend fun yandexBatch(limit: Int, excluded: Set<String>): List<MediaItem> {
+        val api = repo.provider()
+        val after = yandexCursor
+        val rows = api.wave(after)
+        val candidates =
+            rows.distinctBy { it.id }.filterNot { "yd-" + it.id in excluded }.take(limit)
+        return streamItems(repo, candidates)
+    }
+
+    private var yandexCursor: String? = null
+
     private suspend fun batch(
         selected: Profile,
         kind: Int,
@@ -328,6 +341,16 @@ class Playback : MediaLibraryService(), Player.Listener {
         excluded: Set<String>,
     ): List<MediaItem> {
         libraryReady.await()
+        if (kind == YANDEX_WAVE) {
+            return try {
+                yandexBatch(limit, excluded)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Audio.error.value = "Я. Волна · " + io.exempale.provider.failure(e)
+                emptyList()
+            }
+        }
         val pool = songs
         val seed =
             if (anchors.isEmpty()) pool.find { it.track.id == id }
@@ -486,13 +509,21 @@ class Playback : MediaLibraryService(), Player.Listener {
         waveArtist = artist
         val previous = player.currentMediaItem?.mediaId
         if (profile.onlyNew || profile.values[7] == 0) player.repeatMode = Player.REPEAT_MODE_OFF
-        val strict = profile.onlyNew || !profile.downloaded || profile.values[7] == 0
+        val direct = kind == YANDEX_WAVE
+        val strict = direct || profile.onlyNew || !profile.downloaded || profile.values[7] == 0
         if (strict) player.pause()
+        if (direct) {
+            player.shuffleModeEnabled = false
+            player.repeatMode = Player.REPEAT_MODE_OFF
+            Audio.error.value = ""
+        }
         val ticket = waveTicket
         startJob =
             scope.launch {
                 val current = previous
-                val history = repo.dao.playedRemoteIds().toSet() + listOfNotNull(current)
+                val history =
+                    if (direct) emptySet()
+                    else repo.dao.playedRemoteIds().toSet() + listOfNotNull(current)
                 if (strict) player.clearMediaItems()
                 val cached =
                     prepared?.await().orEmpty().filter {
@@ -500,16 +531,18 @@ class Playback : MediaLibraryService(), Player.Listener {
                     }
                 val initial =
                     cached.ifEmpty {
-                        batch(profile, kind, 3, setOfNotNull(current)).filter {
-                            acceptsQueued(it, profile, history)
-                        }
+                        batch(profile, kind, 3, if (direct) emptySet() else setOfNotNull(current))
+                            .filter { direct || acceptsQueued(it, profile, history) }
                     }
                 if (ticket != waveTicket) return@launch
                 if (initial.isEmpty()) {
-                    Audio.error.value = "Нет треков, подходящих настройкам волны"
+                    if (!direct) Audio.error.value = "Нет треков, подходящих настройкам волны"
+                    else if (Audio.error.value.isBlank())
+                        Audio.error.value = "Яндекс Музыка не вернула доступных треков"
                     configureWave(null, 0)
                     return@launch
                 }
+                if (direct) yandexCursor = initial.last().mediaId.removePrefix("yd-")
                 player.setMediaItems(initial)
                 player.prepare()
                 player.play()
@@ -537,7 +570,8 @@ class Playback : MediaLibraryService(), Player.Listener {
                         .toSet()
                 val next = batch(selected, mix, 10, excluded)
                 if (ticket != waveTicket || next.isEmpty()) return@launch
-                val history = repo.dao.playedRemoteIds().toSet()
+                val history =
+                    if (mix == YANDEX_WAVE) emptySet() else repo.dao.playedRemoteIds().toSet()
                 if (ticket != waveTicket) return@launch
                 val ended = player.playbackState == Player.STATE_ENDED
                 val existing =
@@ -545,9 +579,13 @@ class Playback : MediaLibraryService(), Player.Listener {
                         .map { player.getMediaItemAt(it).mediaId }
                         .toSet()
                 val additions =
-                    next.filter { it.mediaId !in existing && acceptsQueued(it, selected, history) }
+                    next.filter {
+                        it.mediaId !in existing &&
+                            (mix == YANDEX_WAVE || acceptsQueued(it, selected, history))
+                    }
                 if (additions.isEmpty()) return@launch
                 val oldIndex = player.mediaItemCount
+                if (mix == YANDEX_WAVE) yandexCursor = additions.last().mediaId.removePrefix("yd-")
                 player.addMediaItems(additions)
                 if (oldIndex <= player.currentMediaItemIndex + 1) preloadAudio(additions)
                 if (ended) {
@@ -567,6 +605,7 @@ class Playback : MediaLibraryService(), Player.Listener {
         lastRequest = 0L
         activeProfile = profile
         mix = kind
+        yandexCursor = null
         anchors = emptyList()
         waveArtist = null
         wave = profile != null
@@ -962,6 +1001,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                 val active = activeProfile
                 if (
                     wave &&
+                        mix != YANDEX_WAVE &&
                         active != null &&
                         (active.onlyNew || !active.downloaded || active.values[7] == 0)
                 ) {
@@ -1297,6 +1337,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                     -1 -> waveArtist?.name
                     0 -> "Моя волна"
                     1 -> "Похожие"
+                    YANDEX_WAVE -> "Я. Волна"
                     2 -> "Любимые исполнители"
                     3 -> "Открытия"
                     4 -> "Энергия"

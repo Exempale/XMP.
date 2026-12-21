@@ -202,7 +202,7 @@ fun Home(
         val names =
             listOf(
                 "Настроить\nволну",
-                "Похожие\nтреки",
+                "Я. Волна",
                 "Новые\nоткрытия",
                 "Любимые\nартисты",
                 "Энергичная",
@@ -234,7 +234,7 @@ fun Home(
                     Icon(
                         listOf(
                                 Icons.Outlined.Tune,
-                                Icons.Outlined.Headphones,
+                                Icons.Outlined.GraphicEq,
                                 Icons.Outlined.Explore,
                                 Icons.Outlined.FavoriteBorder,
                                 Icons.Outlined.Bolt,

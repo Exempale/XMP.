@@ -211,6 +211,7 @@ fun App(vm: Model) {
             "prev" -> p?.seekToPrevious()
             "next" -> p?.seekToNext()
             "mix0" -> modal = "wave"
+            "mix1" -> vm.yandexWave()
             else -> {
                 val mix = key.removePrefix("mix").toInt()
                 val chosen = profiles.values.elementAtOrNull(mix - 6) ?: profile
@@ -344,7 +345,9 @@ fun PlayerScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Btn(Icons.Outlined.KeyboardArrowDown, "Свернуть", action = close)
-                if (Audio.engine?.wave == true) WaveTitle(20.dp) else Text(
+                if (Audio.engine?.wave == true && Audio.engine?.mix == YANDEX_WAVE)
+                    Text("Я. Волна", fontSize=20.sp,fontWeight=FontWeight.Bold)
+                else if (Audio.engine?.wave == true) WaveTitle(20.dp) else Text(
                     if (s?.track?.id?.startsWith("stream-") == true) "Аудиопоток"
                     else "Медиатека",
                     fontSize = 16.sp,

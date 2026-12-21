@@ -433,6 +433,13 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         }
     }
 
+    fun yandexWave() {
+        val current = ++generation
+        ready {
+            if (current == generation) Audio.engine?.startWave(Profile(mode = "ONLINE"), YANDEX_WAVE)
+        }
+    }
+
     fun wave(mix: Int, chosen: Profile = profile.value) {
         val current = ++generation
         ready {

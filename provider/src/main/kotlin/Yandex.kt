@@ -66,7 +66,7 @@ interface MusicProvider {
     suspend fun releases(): List<String>
     suspend fun stations(): List<Station>
     suspend fun station(id: String): List<Remote>
-    suspend fun wave(): List<Remote>
+    suspend fun wave(after: String? = null): List<Remote>
 
     suspend fun similar(id: String): List<Remote>
 }
@@ -334,8 +334,9 @@ class Yandex internal constructor(token: String, testing: OkHttpClient?) : Music
             .mapNotNull { it.jsonObject["track"]?.let(::parse) }
     }
 
-    override suspend fun wave() =
-        read("rotor/station/user:onyourwave/tracks").array("sequence").mapNotNull {
+    override suspend fun wave(after: String?) =
+        read("rotor/station/user:onyourwave/tracks",
+            after?.let { mapOf("queue" to it) } ?: emptyMap()).array("sequence").mapNotNull {
             it.jsonObject["track"]?.let(::parse)
         }
 
