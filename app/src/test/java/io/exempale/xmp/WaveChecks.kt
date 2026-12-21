@@ -20,6 +20,14 @@ class WaveChecks {
     }
 
     @Test
+    fun playbackProgressMatchesClock() {
+        assertEquals(82f/89f,PlaybackTime(82000,89000).fraction,0.00001f)
+        assertEquals(1f,PlaybackTime(95000,89000).fraction,0f)
+        assertEquals(0f,PlaybackTime(8000,0).fraction,0f)
+        assertEquals(0f,PlaybackTime(-1,89000).fraction,0f)
+    }
+
+    @Test
     fun exactConfirmation() {
         val actions =
             listOf(

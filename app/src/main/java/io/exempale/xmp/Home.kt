@@ -276,15 +276,15 @@ fun Home(
 
 @Composable
 fun Mini(vm: Model, t: Track, p: MediaController?, playing: Boolean, open: () -> Unit, toggle: () -> Unit, like: () -> Unit, more: () -> Unit) {
-    var progress by remember(t.id) { mutableFloatStateOf(0f) }
+    var progress by remember(t.id,p) { mutableFloatStateOf(p?.displayProgress(t.ms) ?: 0f) }
     LaunchedEffect(t.id, t.ms, p) {
         while (p != null) {
             progress = p.displayProgress(t.ms)
-            kotlinx.coroutines.delay(500)
+            kotlinx.coroutines.delay(150)
         }
     }
     // Плавная интерполяция между редкими обновлениями позиции.
-    val shown = key(t.id) { animateFloatAsState(progress, tween(480, easing = LinearEasing), label = "miniPos") }
+    val shown = key(t.id) { animateFloatAsState(progress, tween(140, easing = LinearEasing), label = "miniPos") }
     Row(
         Modifier.fillMaxWidth()
             .padding(horizontal = 20.dp)

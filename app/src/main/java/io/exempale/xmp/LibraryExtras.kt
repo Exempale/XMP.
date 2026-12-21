@@ -36,7 +36,8 @@ import java.io.File
 import kotlinx.coroutines.*
 
 @Composable
-fun PlaybackScrubber(player: Player, duration: Long, drag: Float?, change: (Float?) -> Unit) {
+fun PlaybackScrubber(player: Player, timing: PlaybackTime, drag: Float?, change: (Float?) -> Unit) {
+    val duration = timing.duration
     val id = player.currentMediaItem?.mediaId
     val currentChange by rememberUpdatedState(change)
     Box(
@@ -70,7 +71,7 @@ fun PlaybackScrubber(player: Player, duration: Long, drag: Float?, change: (Floa
         },
         contentAlignment = Alignment.Center,
     ) {
-        Bar(drag ?: player.displayProgress(duration), thumb = duration > 0)
+        Bar(drag ?: timing.fraction, thumb = duration > 0)
     }
 }
 

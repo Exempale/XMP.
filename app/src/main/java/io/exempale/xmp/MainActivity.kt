@@ -133,7 +133,11 @@ fun App(vm: Model) {
             override fun onMediaItemTransition(item: androidx.media3.common.MediaItem?, reason: Int) {
                 id = item?.mediaId.orEmpty()
             }
-            override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) = update()
+            override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                update()
+                if(events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) tick++
+            }
         }
         p?.addListener(listener)
         update()
@@ -305,8 +309,9 @@ fun PlayerScreen(
     more: () -> Unit,
     close: () -> Unit,
 ) {
-    val pos = remember(tick, s?.track?.id) { p.currentPosition.coerceAtLeast(0) }
-    val duration = p.displayDuration(s?.track?.ms ?: 0L)
+    val timing = remember(p,tick,s?.track?.id,s?.track?.ms) { p.displayTime(s?.track?.ms ?: 0L) }
+    val pos = timing.position
+    val duration = timing.duration
     var drag by remember(s?.track?.id) { mutableStateOf<Float?>(null) }
     var sheet by remember { mutableIntStateOf(-1) }
     val labels = listOf("Текст", "Эквалайзер", "Таймер сна")
@@ -398,7 +403,7 @@ fun PlayerScreen(
                 HeartButton(s?.track?.liked == true, like)
             }
             Spacer(Modifier.height(6.dp))
-            PlaybackScrubber(p, duration, drag, { drag = it })
+            PlaybackScrubber(p, timing, drag, { drag = it })
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
                     clock(drag?.let { (duration * it).toLong() } ?: pos),

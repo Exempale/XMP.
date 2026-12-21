@@ -28,10 +28,20 @@ fun Player.displayDuration(fallback: Long = 0L): Long =
         ?: currentMediaItem?.mediaMetadata?.extras?.getLong(DURATION_KEY)?.takeIf { it > 0 }
         ?: fallback.coerceAtLeast(0)
 
-fun Player.displayProgress(fallback: Long = 0L): Float {
-    val total = displayDuration(fallback)
-    return if (total > 0) (currentPosition.toFloat() / total).coerceIn(0f, 1f) else 0f
+internal fun playbackFraction(position: Long, duration: Long): Float =
+    if (duration > 0) (position.toDouble() / duration).coerceIn(0.0, 1.0).toFloat() else 0f
+
+data class PlaybackTime(val position: Long, val duration: Long) {
+    val fraction: Float get() = playbackFraction(position,duration)
 }
+
+fun Player.displayTime(fallback: Long = 0L): PlaybackTime {
+    val total = displayDuration(fallback)
+    val elapsed = currentPosition.coerceAtLeast(0)
+    return PlaybackTime(if(total>0) elapsed.coerceAtMost(total) else elapsed,total)
+}
+
+fun Player.displayProgress(fallback: Long = 0L): Float = displayTime(fallback).fraction
 
 private fun durationMetadata(ms: Long) =
     android.os.Bundle().apply { if (ms > 0) putLong(DURATION_KEY, ms) }
