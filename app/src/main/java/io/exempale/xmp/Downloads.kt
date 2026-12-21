@@ -154,6 +154,109 @@ suspend fun enqueueLiked(repo: Repository) {
 
 private class Paused : Exception()
 
+/** Локальный файл скачанного выпуска подкаста; существование файла = выпуск офлайн. */
+fun podcastFile(c: Context, id: String) = File(File(c.filesDir, "podcasts"), "$id.mp3")
+
+private const val PODCAST_SITE = "https://www.radiomedved.ru/uploads/podcasts/"
+
+/**
+ * Скачивает выпуск MEDVED RADIO в приватную папку приложения. Прогресс пишется в таблицу
+ * DownloadTask с тем же идентификатором выпуска; ссылка выпуска хранится в Vault до старта.
+ */
+class PodcastFetch(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
+    override suspend fun doWork(): Result =
+        withContext(Dispatchers.IO) {
+            val id = inputData.getString("id") ?: return@withContext Result.failure()
+            val c = applicationContext
+            val dao = (c as Xmp).repo.dao
+            val raw =
+                try {
+                    Vault(c, "podcast-$id").read()
+                } catch (e: Exception) {
+                    null
+                } ?: return@withContext Result.failure()
+            val url =
+                runCatching { publicAudio(raw) }.getOrNull()?.takeIf {
+                    it.toASCIIString().startsWith(PODCAST_SITE) && it.path.endsWith(".mp3", true)
+                } ?: return@withContext Result.failure()
+            val dir = File(c.filesDir, "podcasts").apply { mkdirs() }
+            val part = File(dir, "$id.part")
+            try {
+                val cm = c.getSystemService(ConnectivityManager::class.java)
+                suspend fun checkNetwork() {
+                    if (
+                        c.settings.data.first()[booleanPreferencesKey("wifi")] == true &&
+                            cm.getNetworkCapabilities(cm.activeNetwork)
+                                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true
+                    )
+                        throw IOException("wifi")
+                }
+                checkNetwork()
+                val con = url.toURL().openConnection() as HttpsURLConnection
+                try {
+                    con.connectTimeout = 10000
+                    con.readTimeout = 20000
+                    con.instanceFollowRedirects = false
+                    con.setRequestProperty("Accept-Encoding", "identity")
+                    val status = con.responseCode
+                    if (status >= 500 || status == 429) throw IOException("HTTP $status")
+                    require(status == 200) { "HTTP $status" }
+                    val total = con.contentLengthLong
+                    require(
+                        total <= 536870912 &&
+                            dir.usableSpace > maxOf(total, 0L) * 2 + 33554432
+                    )
+                    var last = 0L
+                    con.inputStream.use { input ->
+                        FileOutputStream(part, false).use { output ->
+                            val buf = ByteArray(65536)
+                            while (true) {
+                                ensureActive()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                                if (android.os.SystemClock.elapsedRealtime() - last > 500) {
+                                    checkNetwork()
+                                    val bytes = part.length()
+                                    require(
+                                        bytes <= 536870912 &&
+                                            dir.usableSpace > bytes + 16777216
+                                    )
+                                    if (
+                                        dao.progress(
+                                            id,
+                                            if (total > 0) "${bytes * 100 / total} %" else "Загрузка",
+                                            bytes,
+                                        ) == 0
+                                    )
+                                        return@withContext Result.success()
+                                    last = android.os.SystemClock.elapsedRealtime()
+                                }
+                            }
+                        }
+                    }
+                    require(total < 0 || part.length() == total)
+                } finally {
+                    con.disconnect()
+                }
+                ensureActive()
+                if (!isAudio(part)) throw IOException("не аудио")
+                val target = podcastFile(c, id)
+                check(part.renameTo(target))
+                dao.progress(id, "Готово", target.length())
+                Vault(c, "podcast-$id").clear()
+                Result.success()
+            } catch (e: Exception) {
+                ensureActive()
+                part.delete()
+                val waiting = e is IOException && e.message == "wifi"
+                dao.progress(id, if (waiting) "Ожидание Wi-Fi" else "Ошибка", part.length())
+                if (waiting || (e is IOException && runAttemptCount < 3)) Result.retry()
+                else Result.failure()
+            }
+        }
+}
+
 class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result =
         withContext(Dispatchers.IO) {

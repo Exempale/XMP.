@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package io.exempale.xmp
 
 import androidx.compose.foundation.*
@@ -26,6 +28,35 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 
 private val radioClock = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+private val localZone get() = ZoneId.systemDefault()
+private val dayLabel = DateTimeFormatter.ofPattern("d MMM")
+
+/** Окно суток на устройстве: московские дата/час запроса и точные границы мгновений. */
+private fun dayWindow(day: java.time.LocalDate): Triple<String, java.time.Instant, java.time.Instant> {
+    val start = day.atStartOfDay(localZone).toInstant()
+    val m = start.atZone(MSK)
+    return Triple(m.toLocalDate().toString(), start, start.plus(java.time.Duration.ofHours(24)))
+}
+
+private fun hourWindow(
+    day: java.time.LocalDate,
+    hour: Int,
+): Triple<String, Int, Pair<java.time.Instant, java.time.Instant>> {
+    val start = day.atTime(hour, 0).atZone(localZone).toInstant()
+    val m = start.atZone(MSK)
+    return Triple(m.toLocalDate().toString(), m.hour, start to start.plusSeconds(3600))
+}
+
+/** Часы эфира суток на устройстве: локальный час к числу треков. */
+private suspend fun localBuckets(day: java.time.LocalDate): List<Pair<Int, Int>> {
+    val (date, start, end) = dayWindow(day)
+    val counts = mutableMapOf<Int, Int>()
+    for ((h, count) in medvedHours(date)) {
+        val at = java.time.LocalDate.parse(date).atTime(h, 0).atZone(MSK).toInstant()
+        if (at >= start && at < end) counts.merge(at.atZone(localZone).hour, count, Int::plus)
+    }
+    return counts.entries.sortedBy { it.key }.map { it.key to it.value }
+}
 
 internal data class AirState(val song: AirSong? = null, val failed: Boolean = false)
 
@@ -70,6 +101,7 @@ internal fun RadioScreen(
     var lookup by remember { mutableStateOf<AirSong?>(null) }
     var choices by remember { mutableStateOf<List<Remote>?>(null) }
     val library by vm.songs.collectAsState()
+    val transfers by vm.transfers.collectAsState()
     var savingChoice by remember { mutableStateOf(false) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(owner, podcasts, retry, now.takeUnless { podcasts }) {
@@ -102,6 +134,80 @@ internal fun RadioScreen(
         } finally {
             if (lookup == song) lookup = null
         }
+    }
+    var archiveDay by remember { mutableStateOf<java.time.LocalDate?>(null) }
+    var buckets by remember { mutableStateOf<List<Pair<Int, Int>>?>(null) }
+    var archiveHour by remember { mutableStateOf<Int?>(null) }
+    var archive by remember { mutableStateOf<List<AirSong>?>(null) }
+    var archiveFailed by remember { mutableStateOf(false) }
+    var archiveRetry by remember { mutableIntStateOf(0) }
+    var picker by remember { mutableStateOf(false) }
+    LaunchedEffect(archiveDay, archiveRetry) {
+        val day = archiveDay ?: return@LaunchedEffect
+        buckets = null
+        archive = null
+        archiveHour = null
+        archiveFailed = false
+        try {
+            val list = localBuckets(day)
+            buckets = list
+            val limit =
+                if (day == java.time.LocalDate.now(localZone)) java.time.LocalTime.now(localZone).hour + 1
+                else 24
+            archiveHour = list.lastOrNull { it.first < limit }?.first
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            archiveFailed = true
+        }
+    }
+    LaunchedEffect(archiveDay, archiveHour, archiveRetry) {
+        val day = archiveDay ?: return@LaunchedEffect
+        val hour = archiveHour ?: return@LaunchedEffect
+        archive = null
+        archiveFailed = false
+        try {
+            val (d, h, window) = hourWindow(day, hour)
+            archive =
+                medvedDay(d, h).filter { s ->
+                    s.at != null && s.at >= window.first && s.at < window.second
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            archiveFailed = true
+        }
+    }
+    if (picker) {
+        val state =
+            androidx.compose.material3.rememberDatePickerState(
+                initialSelectedDateMillis =
+                    (archiveDay ?: java.time.LocalDate.now(localZone)).toEpochDay() * 86400000,
+                selectableDates =
+                    object : androidx.compose.material3.SelectableDates {
+                        override fun isSelectableDate(utcTimeMillis: Long) =
+                            utcTimeMillis <=
+                                java.time.LocalDate.now(localZone).toEpochDay() * 86400000 +
+                                    86399999
+                    },
+            )
+        androidx.compose.material3.DatePickerDialog(
+            onDismissRequest = { picker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        picker = false
+                        state.selectedDateMillis?.let {
+                            archiveDay =
+                                java.time.Instant.ofEpochMilli(it).atZone(localZone).toLocalDate()
+                        }
+                    }
+                ) { Text("Выбрать", color = Red) }
+            },
+            dismissButton = {
+                TextButton(onClick = { picker = false }) { Text("Отмена", color = Ink) }
+            },
+        ) { androidx.compose.material3.DatePicker(state) }
     }
     choices?.let { rows ->
         AlertDialog(
@@ -196,7 +302,98 @@ internal fun RadioScreen(
                     }
                     if (air.failed)
                         Text("Название трека временно недоступно", color = Ink, fontSize = 12.sp)
-                    RadioHeading("Звучало в эфире")
+                }
+                item {
+                    RadioHeading("История эфира")
+                    Text(
+                        "Любой день и час · Время на устройстве",
+                        fontSize = 12.sp,
+                        color = Ink,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    val today = java.time.LocalDate.now(localZone)
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        DayChip("Сегодня", archiveDay == today) { archiveDay = today }
+                        DayChip("Вчера", archiveDay == today.minusDays(1)) {
+                            archiveDay = today.minusDays(1)
+                        }
+                        DayChip(
+                            archiveDay?.takeUnless { it == today || it == today.minusDays(1) }
+                                ?.format(dayLabel)
+                                ?: "Выбрать дату",
+                            archiveDay != null &&
+                                archiveDay != today &&
+                                archiveDay != today.minusDays(1),
+                        ) { picker = true }
+                    }
+                }
+                if (archiveDay != null && buckets == null && !archiveFailed)
+                    item {
+                        LinearProgressIndicator(
+                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            color = Red,
+                        )
+                    }
+                buckets
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { hours ->
+                        item {
+                            LazyRow(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(hours) { (hour, count) ->
+                                    DayChip(
+                                        "%02d:00".format(hour),
+                                        archiveHour == hour,
+                                        enabled = count > 0,
+                                    ) { archiveHour = hour }
+                                }
+                            }
+                        }
+                    }
+                if (archiveDay != null && archiveHour != null && archive == null && !archiveFailed)
+                    item {
+                        LinearProgressIndicator(
+                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            color = Red,
+                        )
+                    }
+                if (archiveFailed)
+                    item {
+                        Text(
+                            "Не удалось загрузить · Повторить",
+                            Modifier.clickable { archiveRetry++ }.padding(vertical = 12.dp),
+                            color = Red,
+                        )
+                    }
+                if (archiveHour != null && archive?.isEmpty() == true)
+                    item {
+                        Text(
+                            "В этот час эфир молчал",
+                            Modifier.padding(vertical = 12.dp),
+                            color = Ink,
+                        )
+                    }
+                items(archive.orEmpty()) { song ->
+                    RadioRow(
+                        song.title,
+                        listOfNotNull(song.at?.let { radioClock.format(it) }, song.artist)
+                            .joinToString("  ·  "),
+                        song.art,
+                        false,
+                        lookup == song,
+                        favorite = { vm.radioLike(song) { savingChoice = true; choices = it } },
+                        liked = vm.radioLiked(song, library),
+                    ) {
+                        lookup = song
+                    }
+                }
+                item {
+                    RadioHeading("Звучало недавно")
                     Text(
                         "Время на устройстве · Треки из медиатеки и Яндекс Музыки",
                         fontSize = 12.sp,
@@ -247,12 +444,23 @@ internal fun RadioScreen(
                         item { RadioHeading(show) }
                         items(episodes, key = { it.id }) { ep ->
                             Column {
+                                val task = transfers.find { it.id == ep.id }
+                                val downloaded =
+                                    remember(ep.id, task?.state) { vm.podcastLocal(ep) != null }
                                 RadioRow(
                                     ep.name,
                                     ep.date + "  ·  " + ep.length,
                                     ep.art,
                                     id == ep.id && playing,
                                     false,
+                                    extra = {
+                                        EpisodeDownload(
+                                            task,
+                                            downloaded,
+                                            onDownload = { vm.podcastDownload(ep) },
+                                            onRemove = { vm.podcastRemove(ep) },
+                                        )
+                                    },
                                 ) {
                                     if (id == ep.id) vm.toggle() else vm.radioPlay(ep)
                                 }
@@ -291,6 +499,30 @@ private fun RadioHeading(label: String) {
 }
 
 @Composable
+private fun DayChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    action: () -> Unit,
+) {
+    Box(
+        Modifier.clip(CircleShape)
+            .background(if (selected) Red else Panel)
+            .clickable(enabled = enabled, onClick = action)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color =
+                if (selected) Color.White else Ink.copy(alpha = if (enabled) 1f else 0.35f),
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}
+
+@Composable
 private fun RadioRow(
     title: String,
     subtitle: String,
@@ -299,6 +531,7 @@ private fun RadioRow(
     busy: Boolean,
     favorite: (() -> Unit)? = null,
     liked: Boolean = false,
+    extra: (@Composable () -> Unit)? = null,
     action: () -> Unit,
 ) {
     Row(
@@ -332,6 +565,7 @@ private fun RadioRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        extra?.invoke()
         if (favorite != null) HeartButton(liked, favorite)
         Box(
             Modifier.size(40.dp).background(Red.copy(alpha = .14f), CircleShape),
@@ -345,6 +579,30 @@ private fun RadioRow(
                     if (pause) "Пауза" else "Слушать",
                     tint = Red,
                 )
+        }
+    }
+}
+
+@Composable
+private fun EpisodeDownload(
+    task: DownloadTask?,
+    downloaded: Boolean,
+    onDownload: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val active = task != null && task.state !in setOf("Готово", "Ошибка")
+    Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+        when {
+            active ->
+                CircularProgressIndicator(Modifier.size(18.dp), color = Red, strokeWidth = 2.dp)
+            else ->
+                IconButton(onClick = if (downloaded) onRemove else onDownload) {
+                    Icon(
+                        if (downloaded) Icons.Outlined.DownloadDone else Icons.Outlined.Download,
+                        if (downloaded) "Удалить загрузку" else "Скачать выпуск",
+                        tint = if (downloaded) Red else Ink,
+                    )
+                }
         }
     }
 }

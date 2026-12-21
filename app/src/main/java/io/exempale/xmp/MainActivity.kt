@@ -44,11 +44,13 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         if (intent.action == "xmp.more") vm.widgetMenu.value = true
+        if (intent.action == "xmp.radio") vm.radioTab.value = true
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null && intent.action == "xmp.more") vm.widgetMenu.value = true
+        if (savedInstanceState == null && intent.action == "xmp.radio") vm.radioTab.value = true
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
@@ -118,6 +120,14 @@ fun App(vm: Model) {
     val t = song?.track
     val selected by vm.selected.collectAsStateWithLifecycle()
     val widgetMenu by vm.widgetMenu.collectAsStateWithLifecycle()
+    val radioTab by vm.radioTab.collectAsStateWithLifecycle()
+    LaunchedEffect(radioTab) {
+        if (radioTab) {
+            page = 3
+            podcasts = false
+            vm.radioTab.value = false
+        }
+    }
     LaunchedEffect(widgetMenu, song) {
         if (widgetMenu && song != null) {
             vm.selected.value = song

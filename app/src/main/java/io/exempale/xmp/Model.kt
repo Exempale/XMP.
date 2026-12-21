@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.*
 import androidx.lifecycle.*
 import androidx.media3.session.*
 import androidx.room.withTransaction
+import androidx.work.*
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.exempale.provider.*
 import java.io.File
@@ -106,6 +107,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     val selected = MutableStateFlow<Song?>(null)
     val widgetMenu = MutableStateFlow(false)
+    val radioTab = MutableStateFlow(false)
     var page = 0
     val searching = MutableStateFlow(false)
     private var searchJob: Job? = null
@@ -183,6 +185,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     val songs = dao.songs().live(emptyList())
+    val transfers = dao.transfers().live(emptyList())
     val followed = dao.followed().live(emptyList())
     val artistView = MutableStateFlow<Performer?>(null)
     private var artistLookup: Job? = null
@@ -307,7 +310,46 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     internal fun radioSave(remote: Remote) = task { saveRemote(remote, true) }
 
+    internal fun podcastLocal(ep: Episode) = podcastFile(c, ep.id).takeIf { it.exists() }
+
+    internal fun podcastDownload(ep: Episode) = task {
+        withContext(Dispatchers.IO) {
+            val id = ep.id
+            if (podcastFile(c, id).exists()) return@withContext
+            val current = dao.transfer(id)
+            if (current != null && current.state !in setOf("Ошибка", "Готово")) return@withContext
+            Vault(c, "podcast-$id").save(ep.url)
+            dao.saveTask(DownloadTask(id, "В очереди"))
+            WorkManager.getInstance(c).enqueueUniqueWork(
+                "podcast-$id",
+                ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<PodcastFetch>()
+                    .setInputData(androidx.work.workDataOf("id" to id))
+                    .setConstraints(
+                        androidx.work.Constraints.Builder()
+                            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                            .setRequiresStorageNotLow(true)
+                            .build()
+                    )
+                    .build(),
+            )
+        }
+    }
+
+    internal fun podcastRemove(ep: Episode) = task {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                WorkManager.getInstance(c).cancelUniqueWork("podcast-${ep.id}").result.get()
+            }
+            podcastFile(c, ep.id).delete()
+            File(File(c.filesDir, "podcasts"), "${ep.id}.part").delete()
+            dao.dropTask(ep.id)
+            notice.value = "Выпуск удалён из загрузок"
+        }
+    }
+
     internal fun radioPlay(episode: Episode?) {
+        val local = episode?.let { podcastFile(c, it.id).takeIf { f -> f.exists() } }
         val meta = androidx.media3.common.MediaMetadata.Builder()
             .setTitle(episode?.name ?: "MEDVED RADIO")
             .setArtist(episode?.date ?: "Прямой эфир")
@@ -315,7 +357,10 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             .setExtras(durationMetadata(episode?.ms ?: 0L)).build()
         val item = androidx.media3.common.MediaItem.Builder()
             .setMediaId(episode?.id ?: LIVE_ID)
-            .setUri(episode?.url ?: LIVE_URL)
+            .setUri(
+                local?.let { android.net.Uri.fromFile(it) }
+                    ?: android.net.Uri.parse(episode?.url ?: LIVE_URL)
+            )
             .setMediaMetadata(meta).build()
         controller.value?.repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
         playMedia(listOf(item), source=if (episode==null) "Радио" else "Подкасты", position=episode?.let { c.getSharedPreferences("podcast_positions",0).getLong(it.id,0L).coerceIn(0L,(it.ms-1).coerceAtLeast(0L)) } ?: 0L)

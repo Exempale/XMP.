@@ -430,9 +430,11 @@ fun Downloads(vm: Model, all: List<Song>, showHeading: Boolean = true) {
             dismissButton = { TextButton({ input = false }) { Text("Отмена") } },
         )
     // Подписи считаются один раз на изменение списка, а не на каждую рекомпозицию строки.
+    // Задачи подкастов управляются на вкладке «Радио», здесь их не показываем.
+    val libraryTransfers = remember(transfers) { transfers.filterNot { it.id.startsWith("stream-podcast-") } }
     val names =
-        remember(transfers, all) {
-            transfers.associate { d ->
+        remember(libraryTransfers, all) {
+            libraryTransfers.associate { d ->
                 d.id to
                     if (d.id.startsWith("yd-"))
                         all.find { it.track.id == "ym-" + d.id.removePrefix("yd-") }
@@ -441,7 +443,7 @@ fun Downloads(vm: Model, all: List<Song>, showHeading: Boolean = true) {
                     else ""
             }
         }
-    val shown = transfers.take(40)
+    val shown = libraryTransfers.take(40)
     shown.forEach { d ->
         val name = names[d.id]?.ifEmpty { "Файл" } ?: "Файл"
         Row(
@@ -460,8 +462,8 @@ fun Downloads(vm: Model, all: List<Song>, showHeading: Boolean = true) {
             Btn(Icons.Outlined.Close, "Убрать из очереди") { vm.transferAction(d, "remove") }
         }
     }
-    if (transfers.size > shown.size)
-        Text("И ещё ${transfers.size - shown.size} — старые скрыты", color = Ink, fontSize = 12.sp)
+    if (libraryTransfers.size > shown.size)
+        Text("И ещё ${libraryTransfers.size - shown.size} — старые скрыты", color = Ink, fontSize = 12.sp)
 }
 
 @Composable

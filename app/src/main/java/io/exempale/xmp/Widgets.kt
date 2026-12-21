@@ -30,8 +30,7 @@ private val widgetButtons =
 
 open class MusicWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        Audio.engine?.updateWidgets(force = true)
-            ?: renderWidgets(context, null, null, force = true)
+        Audio.engine?.updateWidgets(force = true) ?: restoreWidgets(context)
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -149,11 +148,36 @@ private data class WidgetState(
     val liked: Boolean,
     val shuffled: Boolean,
     val repeat: Int,
+    val radio: Boolean,
 )
 
 private var displayed: WidgetState? = null
 private var lastPositionUpdate = 0L
 private var previousWidgets = emptySet<Int>()
+
+/** Последний отрендеренный вид: launcher может убить процесс, но виджет обязан жить. */
+private fun persist(context: Context, state: WidgetState) {
+    context.getSharedPreferences("widget_state", 0)
+        .edit()
+        .putString("title", state.title)
+        .putString("artist", state.artist.toString())
+        .putBoolean("playing", state.playing)
+        .putBoolean("radio", state.radio)
+        .apply()
+}
+
+/** Красная точка «прямой эфир» — как на сайте станции. */
+private fun liveSubtitle(): CharSequence {
+    val text = "Прямой эфир ●"
+    val span = android.text.SpannableString(text)
+    span.setSpan(
+        android.text.style.ForegroundColorSpan(0xFFFF283B.toInt()),
+        text.length - 1,
+        text.length,
+        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+    )
+    return span
+}
 
 /** The launcher animates the clock itself. Only the progress bar is updated periodically. */
 fun renderWidgets(
@@ -182,20 +206,40 @@ fun renderWidgets(
             previousWidgets = emptySet()
             return
         }
+        val saved = context.getSharedPreferences("widget_state", 0)
         val position = player?.currentPosition?.coerceAtLeast(0) ?: 0L
+        val radio = player?.currentMediaItem?.mediaId == LIVE_ID
         val state =
+            if (player != null)
+                WidgetState(
+                    player.currentMediaItem?.mediaId,
+                    if (radio) "Medved Radio" else player.mediaMetadata.title?.toString() ?: "Моя волна",
+                    if (radio) "Прямой эфир ●"
+                    else player.mediaMetadata.artist?.toString()
+                        ?: if (starting) "Подготовка волны…" else "Нажмите, чтобы слушать",
+                    cover,
+                    player.playWhenReady == true || starting,
+                    player.isPlaying == true,
+                    player.displayDuration() ?: 0L,
+                    liked,
+                    player.shuffleModeEnabled == true,
+                    player.repeatMode ?: Player.REPEAT_MODE_OFF,
+                    radio,
+                )
+            else
+            // Процесс убит: показываем последнее сохранённое состояние вместо заглушки.
             WidgetState(
-                player?.currentMediaItem?.mediaId,
-                player?.mediaMetadata?.title?.toString() ?: "Моя волна",
-                player?.mediaMetadata?.artist?.toString()
-                    ?: if (starting) "Подготовка волны…" else "Нажмите, чтобы слушать",
+                null,
+                saved.getString("title", "Моя волна") ?: "Моя волна",
+                saved.getString("artist", "Нажмите, чтобы слушать") ?: "Нажмите, чтобы слушать",
                 cover,
-                player?.playWhenReady == true || starting,
-                player?.isPlaying == true,
-                player?.displayDuration() ?: 0L,
-                liked,
-                player?.shuffleModeEnabled == true,
-                player?.repeatMode ?: Player.REPEAT_MODE_OFF,
+                saved.getBoolean("playing", false),
+                saved.getBoolean("playing", false),
+                0L,
+                false,
+                false,
+                Player.REPEAT_MODE_OFF,
+                saved.getBoolean("radio", false),
             )
         val now = SystemClock.elapsedRealtime()
         val full = force || displayed != state || previousWidgets != ids
@@ -203,6 +247,13 @@ fun renderWidgets(
         for ((type, layout, widgetIds) in widgets) {
             if (widgetIds.isEmpty()) continue
             val view = RemoteViews(context.packageName, layout)
+            view.setViewVisibility(R.id.widget_progress, if (state.radio) android.view.View.GONE else android.view.View.VISIBLE)
+            view.setViewVisibility(R.id.widget_equalizer, if (state.radio) android.view.View.VISIBLE else android.view.View.GONE)
+            view.setViewVisibility(R.id.widget_times, if (state.radio) android.view.View.GONE else android.view.View.VISIBLE)
+            view.setViewVisibility(R.id.widget_shuffle, if (state.radio) android.view.View.GONE else android.view.View.VISIBLE)
+            view.setViewVisibility(R.id.widget_radio_pill, if (state.radio) android.view.View.VISIBLE else android.view.View.GONE)
+            view.setViewVisibility(R.id.widget_repeat, if (state.radio) android.view.View.GONE else android.view.View.VISIBLE)
+            view.setViewVisibility(R.id.widget_broadcast, if (state.radio) android.view.View.VISIBLE else android.view.View.GONE)
             val progress =
                 if (state.duration > 0)
                     (position.toDouble() / state.duration * 1000).toInt().coerceIn(0, 1000)
@@ -212,7 +263,11 @@ fun renderWidgets(
                 view.setChronometer(R.id.widget_time, now - position, null, state.playing)
             if (full) {
                 view.setTextViewText(R.id.widget_title, state.title)
-                view.setTextViewText(R.id.widget_artist, state.artist)
+                // Красная точка «прямой эфир» — как на сайте станции.
+                view.setTextViewText(
+                    R.id.widget_artist,
+                    if (state.radio) liveSubtitle() else state.artist,
+                )
                 view.setTextViewText(R.id.widget_duration, if (state.duration > 0) clock(state.duration) else "—:—")
                 if (state.cover != null) view.setImageViewBitmap(R.id.widget_cover, state.cover)
                 else view.setImageViewResource(R.id.widget_cover, R.drawable.icon)
@@ -259,14 +314,38 @@ fun renderWidgets(
                     R.id.widget_more,
                     PendingIntent.getActivity(context, 44, more, flags),
                 )
+                // Плашка «Радио» и значок антенны открывают вкладку радио.
+                val radioTab =
+                    PendingIntent.getActivity(
+                        context,
+                        45,
+                        Intent(context, MainActivity::class.java)
+                            .setAction("xmp.radio")
+                            .addFlags(
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            ),
+                        flags,
+                    )
+                view.setOnClickPendingIntent(R.id.widget_radio_pill, radioTab)
+                view.setOnClickPendingIntent(R.id.widget_broadcast, radioTab)
                 manager.updateAppWidget(widgetIds, view)
             } else manager.partiallyUpdateAppWidget(widgetIds, view)
         }
         displayed = state
         previousWidgets = ids
         lastPositionUpdate = now
+        if (player != null) persist(context, state)
     } catch (e: Exception) {
         // An unavailable or incompatible launcher must not terminate audio playback.
         Log.e("XMP.Widget", "Unable to render widget", e)
     }
+}
+
+/** Холодный рендер без запущенного плеера: последний сохранённый вид и обложка. */
+fun restoreWidgets(context: Context) {
+    val cover =
+        java.io.File(context.filesDir, "widget_cover.png").takeIf { it.exists() }?.let {
+            runCatching { android.graphics.BitmapFactory.decodeFile(it.path) }.getOrNull()
+        }
+    renderWidgets(context, null, cover, force = true)
 }

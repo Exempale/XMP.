@@ -3,6 +3,7 @@ package io.exempale.xmp
 import java.net.HttpURLConnection
 import java.net.URI
 import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
@@ -80,6 +81,29 @@ internal fun JsonObject.airHistory(now: AirSong?) =
                     now.at == null ||
                     kotlin.math.abs(it.at.epochSecond - now.at.epochSecond) < 10)
         }
+
+internal fun JsonObject.airRows() = rows("items").mapNotNull { it.airSong() }
+
+/** Заполнение часа эфира: часы сервер отсчитывает по московскому времени. */
+internal fun JsonObject.hourBuckets() =
+    rows("items").mapNotNull { b ->
+        val hour = b.get("hour")?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+        hour to (b.get("count")?.jsonPrimitive?.intOrNull ?: 0)
+    }
+
+internal val MSK: ZoneId = ZoneId.of("+03:00")
+
+/** Суточная история за дату YYYY-MM-DD; при hour != null сервер отдаёт один московский час. */
+internal suspend fun medvedDay(date: String, hour: Int? = null) =
+    medved(
+        "history?channel=medved&date=$date" +
+            (hour?.let { "&hour=$it" } ?: "") +
+            "&limit=200"
+    )
+        .airRows()
+
+internal suspend fun medvedHours(date: String) =
+    medved("history/hours?channel=medved&date=$date").hourBuckets()
 
 internal fun JsonObject.shows() =
     rows("items")

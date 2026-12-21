@@ -1150,6 +1150,22 @@ class Playback : MediaLibraryService(), Player.Listener {
                     } else if (key.startsWith("device-")) {
                         val source = songs.find { it.track.id == key }?.path ?: return@launch
                         repo.import(listOf(Uri.parse(source)), false, "♥") {}
+                    } else if (key == LIVE_ID) {
+                        // Эфир: ищем звучащую композицию в Яндекс Музыке и лайкаем её.
+                        val song = radioSong ?: return@launch
+                        val exact =
+                            repo.provider().search(song.query, 0).songs
+                                .firstOrNull { song.matches(it.title, it.artist) }
+                        if (exact != null) {
+                            val added =
+                                repo.db.withTransaction {
+                                    repo.dao.queue(PendingSyncAction(exact.id, true))
+                                    repo.merge(exact, true)
+                                }
+                            markLike(added)
+                            enqueuePriority(repo, added)
+                            schedule(this@Playback)
+                        } else Audio.error.value = "Трек не найден в Яндекс Музыке"
                     } else return@launch
                     schedule(this@Playback)
                 }
@@ -1216,6 +1232,7 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
+        watchRadio(player.currentMediaItem?.mediaId == LIVE_ID && player.isPlaying)
         if (
             blendDeck != null &&
                 events.containsAny(
@@ -1245,6 +1262,48 @@ class Playback : MediaLibraryService(), Player.Listener {
     private var widgetCover: android.graphics.Bitmap? = null
     private var widgetUri: String? = null
 
+    // Прямой эфир: текущая песня и её обложка для виджета и лайка из виджета.
+    private var radioPoll: Job? = null
+    private var radioArtUri: String? = null
+    private var radioSong: AirSong? = null
+
+    /** Пока играет эфир, опрашивает «сейчас в эфире» и подтягивает обложку трека. */
+    private fun watchRadio(active: Boolean) {
+        if (!active) {
+            radioPoll?.cancel()
+            radioPoll = null
+            radioSong = null
+            if (radioArtUri != null) {
+                radioArtUri = null
+                widgetUri = null
+                widgetCover = null
+                updateWidgets(force = true)
+            }
+            return
+        }
+        if (radioPoll?.isActive == true) return
+        radioPoll =
+            scope.launch {
+                while (isActive && player.currentMediaItem?.mediaId == LIVE_ID) {
+                    val song =
+                        try {
+                            medved("now-playing?channel=medved").airSong()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null
+                        }
+                    radioSong = song
+                    if (song?.art != radioArtUri) {
+                        radioArtUri = song?.art
+                        widgetUri = null
+                        updateWidgets(force = true)
+                    }
+                    delay(20000)
+                }
+            }
+    }
+
     fun updateWidgets(force: Boolean = false, seek: Boolean = false) {
         if (!::player.isInitialized || Audio.engine !== this) return
         val manager = android.appwidget.AppWidgetManager.getInstance(this)
@@ -1254,7 +1313,10 @@ class Playback : MediaLibraryService(), Player.Listener {
             }
         )
             return
-        val art = player.mediaMetadata.artworkUri?.toString()
+        val radio = player.currentMediaItem?.mediaId == LIVE_ID
+        val art =
+            (if (radio) radioArtUri else player.mediaMetadata.artworkUri?.toString())
+                ?: player.mediaMetadata.artworkUri?.toString()
         if (art != widgetUri) {
             widgetUri = art
             widgetCover = null
@@ -1278,6 +1340,26 @@ class Playback : MediaLibraryService(), Player.Listener {
                             widgetCover =
                                 (result.drawable as? android.graphics.drawable.BitmapDrawable)
                                     ?.bitmap
+                            // Сохраняем обложку, чтобы виджет показывал её даже после смерти процесса.
+                            widgetCover?.let { bmp ->
+                                runCatching {
+                                    java.io.File(filesDir, "widget_cover.png")
+                                        .outputStream()
+                                        .use { out ->
+                                            android.graphics.Bitmap.createScaledBitmap(
+                                                bmp,
+                                                256,
+                                                256,
+                                                true,
+                                            )
+                                                .compress(
+                                                    android.graphics.Bitmap.CompressFormat.PNG,
+                                                    85,
+                                                    out,
+                                                )
+                                        }
+                                }
+                            }
                             updateWidgets()
                         }
                     }
@@ -1286,7 +1368,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             this,
             player,
             widgetCover,
-            currentTrack()?.liked == true,
+            currentTrack()?.liked == true || (radio && radioSong?.let { song -> songs.any { it.track.liked && song.matches(it.track.title, it.track.artist) } } == true),
             force,
             seek,
             widgetStart?.isActive == true || startJob?.isActive == true,
