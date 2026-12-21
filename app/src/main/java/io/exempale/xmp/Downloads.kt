@@ -1,0 +1,546 @@
+package io.exempale.xmp
+
+import android.content.Context
+import android.net.*
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.room.withTransaction
+import androidx.work.*
+import io.exempale.provider.Storage
+import io.exempale.provider.failure
+import io.exempale.provider.pickVariants
+import java.io.*
+import java.net.URI
+import java.security.MessageDigest
+import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+
+fun digest(bytes: ByteArray) =
+    java.math
+        .BigInteger(1, MessageDigest.getInstance("SHA-256").digest(bytes))
+        .toString(16)
+        .padStart(64, '0')
+
+fun publicAudio(raw: String): URI {
+    val uri = URI(raw)
+    require(
+        uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.fragment == null
+    )
+    require(
+        uri.path.substringAfterLast('.').lowercase() in
+            listOf("mp3", "flac", "m4a", "aac", "wav", "ogg", "opus")
+    )
+    return uri
+}
+
+private fun stage(c: Context, id: String) = File(c.filesDir, "parts/$id")
+
+private fun enqueue(c: Context, id: String) {
+    val task =
+        OneTimeWorkRequestBuilder<FetchAudio>()
+            .setInputData(workDataOf("id" to id))
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiresStorageNotLow(true)
+                    .build()
+            )
+            .build()
+    WorkManager.getInstance(c).enqueueUniqueWork("audio-$id", ExistingWorkPolicy.REPLACE, task)
+}
+
+fun Model.addUrl(raw: String, checksum: String) = task {
+    withContext(Dispatchers.IO) {
+        if (
+            runCatching { publicAudio(raw) }.isFailure ||
+                checksum.isNotBlank() && !checksum.matches(Regex("[A-Fa-f0-9]{64}"))
+        ) {
+            notice.value =
+                "Нужна прямая HTTPS-ссылка с расширением аудио и корректная контрольная сумма, если указана"
+            return@withContext
+        }
+        val id = digest(raw.toByteArray())
+        if (dao.transfer(id) != null) {
+            notice.value = "Ссылка уже добавлена"
+            return@withContext
+        }
+        Vault(c, "src-$id").save(raw + "\n" + checksum.lowercase())
+        dao.saveTask(DownloadTask(id, "В очереди"))
+        enqueue(c, id)
+    }
+}
+
+fun Model.transferAction(item: DownloadTask, action: String) = task {
+    withContext(Dispatchers.IO) {
+        val id = item.id
+        if (action == "start") {
+            dao.saveTask(item.copy(state = "В очереди"))
+            enqueue(c, id)
+        } else {
+            dao.saveTask(item.copy(state = "Пауза"))
+            WorkManager.getInstance(c).cancelUniqueWork("audio-$id").result.get()
+            if (action == "remove") {
+                stage(c, id).listFiles()?.forEach { it.delete() }
+                stage(c, id).delete()
+                Vault(c, "src-$id").clear()
+                dao.dropTask(id)
+            }
+        }
+    }
+}
+
+private val oneAtTime = kotlinx.coroutines.sync.Mutex()
+private val priorityGate = kotlinx.coroutines.sync.Mutex()
+
+suspend fun enqueuePriority(repo: Repository, track: Track, manual: Boolean = false) {
+    val remote = track.remote ?: return
+    if ((!manual && !track.liked) || repo.dao.audio(track.id) != null) return
+    val c = repo.context
+    val id = "yd-$remote"
+    val current = repo.dao.transfer(id)
+    if (current?.state?.startsWith("Загрузка") == true || current?.state == "Импорт" || current?.state?.startsWith("Запрос") == true) return
+    repo.dao.saveTask(DownloadTask(id, "Приоритетная загрузка"))
+    WorkManager.getInstance(c).enqueueUniqueWork("audio-$id", ExistingWorkPolicy.REPLACE,
+        OneTimeWorkRequestBuilder<FetchAudio>()
+            .setInputData(workDataOf("id" to id, "priority" to true))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresStorageNotLow(true).build())
+            .apply { if (android.os.Build.VERSION.SDK_INT >= 31) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
+            .build())
+}
+
+/**
+ * Ставит в очередь загрузку лайкнутых треков Яндекса без локальной копии. Вызывается после
+ * синхронизации; задачи видны в разделе «Загрузки» как записи «yd-…».
+ */
+suspend fun enqueueLiked(repo: Repository) {
+    val c = repo.context
+    if (!c.getSharedPreferences("private", 0).contains("auth")) return
+    if (c.settings.data.first()[booleanPreferencesKey("autoDl")] == false) return
+    val wm = WorkManager.getInstance(c)
+    val constraints =
+        Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresStorageNotLow(true)
+            .build()
+    for (song in repo.dao.songs().first()) {
+        val remote = song.track.remote ?: continue
+        if (!song.track.liked || song.path != null) continue
+        val id = "yd-$remote"
+        val current = repo.dao.transfer(id)
+        if (current != null && current.state in setOf("Готово", "Ошибка", "Пауза")) continue
+        if (current == null) repo.dao.saveTask(DownloadTask(id, "В очереди"))
+        wm.enqueueUniqueWork(
+            "audio-$id",
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<FetchAudio>()
+                .setInputData(workDataOf("id" to id))
+                .setConstraints(constraints)
+                .build(),
+        )
+    }
+    for (task in repo.dao.transfers().first()) {
+        if (!task.id.startsWith("yd-")) continue
+        val track = repo.dao.byRemote(task.id.removePrefix("yd-"))
+        val terminal =
+            task.state == "Готово" || task.state == "Ошибка" || task.state.endsWith("подписка Плюс")
+        val obsolete =
+            track == null ||
+                !track.liked ||
+                (task.state == "Готово" && repo.dao.audio(track.id) != null)
+        if (terminal && obsolete) repo.dao.dropTask(task.id)
+    }
+}
+
+private class Paused : Exception()
+
+class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
+    override suspend fun doWork(): Result =
+        withContext(Dispatchers.IO) {
+            val id = inputData.getString("id") ?: return@withContext Result.failure()
+            val c = applicationContext
+            val repo = (c as Xmp).repo
+            val dao = repo.dao
+            val gate = if (inputData.getBoolean("priority", false)) priorityGate else oneAtTime
+            gate.lock()
+            var file: File? = null
+            try {
+                if (dao.transfer(id)?.state == "Пауза") return@withContext Result.success()
+                if (id.startsWith("yd-")) return@withContext downloadLiked(repo, id)
+                val spec =
+                    Vault(c, "src-$id").read()?.split("\n") ?: return@withContext Result.failure()
+                val url = publicAudio(spec.first())
+                val dir = stage(c, id).apply { mkdirs() }
+                val name = url.path.substringAfterLast('/').takeLast(96)
+                val part = File(dir, name)
+                file = part
+                val validator = File(dir, "etag")
+                val cm = c.getSystemService(ConnectivityManager::class.java)
+                suspend fun checkNetwork() {
+                    if (
+                        c.settings.data.first()[booleanPreferencesKey("wifi")] == true &&
+                            cm.getNetworkCapabilities(cm.activeNetwork)
+                                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true
+                    )
+                        throw IOException("wifi")
+                }
+                checkNetwork()
+                val offset = if (validator.exists()) part.length() else 0
+                val con = url.toURL().openConnection() as HttpsURLConnection
+                try {
+                    con.connectTimeout = 10000
+                    con.readTimeout = 16000
+                    con.instanceFollowRedirects = false
+                    con.setRequestProperty("Accept-Encoding", "identity")
+                    if (offset > 0) {
+                        con.setRequestProperty("Range", "bytes=$offset-")
+                        con.setRequestProperty("If-Range", validator.readText())
+                    }
+                    val status = con.responseCode
+                    if (status == 416) {
+                        validator.delete()
+                        throw IOException()
+                    }
+                    if (status >= 500 || status == 429) throw IOException()
+                    require(status == 200 || status == 206)
+                    val append = status == 206
+                    if (append)
+                        require(
+                            con.getHeaderField("Content-Range")?.startsWith("bytes $offset-") ==
+                                true
+                        )
+                    val size = con.contentLengthLong
+                    val total = if (size < 0) -1 else size + if (append) offset else 0
+                    require(total <= 1073741824 && dir.usableSpace > maxOf(0, total) * 2 + 33554432)
+                    if (!append) {
+                        part.delete()
+                        validator.delete()
+                    }
+                    con.getHeaderField("ETag")
+                        ?.takeUnless { it.startsWith("W/") }
+                        ?.let { validator.writeText(it) }
+                    var last = 0L
+                    con.inputStream.use { input ->
+                        FileOutputStream(part, append).use { output ->
+                            val buf = ByteArray(65536)
+                            while (true) {
+                                ensureActive()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                                if (android.os.SystemClock.elapsedRealtime() - last > 500) {
+                                    checkNetwork()
+                                    val bytes = part.length()
+                                    require(
+                                        bytes <= 1073741824 && dir.usableSpace > bytes + 16777216
+                                    )
+                                    if (
+                                        dao.progress(
+                                            id,
+                                            if (total > 0) "${bytes*100/total} %" else "Загрузка",
+                                            bytes,
+                                        ) == 0
+                                    )
+                                        return@withContext Result.success()
+                                    last = android.os.SystemClock.elapsedRealtime()
+                                }
+                            }
+                        }
+                    }
+                    if (total >= 0 && part.length() != total) throw IOException()
+                } finally {
+                    con.disconnect()
+                }
+                if (spec.last().isNotBlank()) {
+                    val hash = MessageDigest.getInstance("SHA-256")
+                    part.inputStream().use { stream ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            val n = stream.read(buf)
+                            if (n < 0) break
+                            hash.update(buf, 0, n)
+                        }
+                    }
+                    if (
+                        java.math.BigInteger(1, hash.digest()).toString(16).padStart(64, '0') !=
+                            spec.last()
+                    ) {
+                        part.delete()
+                        validator.delete()
+                        error("digest")
+                    }
+                }
+                ensureActive()
+                val bytes = part.length()
+                check(repo.import(listOf(Uri.fromFile(part)), false, "Загрузки") {} == 1)
+                dao.progress(id, "Готово", bytes)
+                part.delete()
+                validator.delete()
+                dir.delete()
+                Vault(c, "src-$id").clear()
+                analyzeLater(c)
+                Result.success()
+            } catch (e: Exception) {
+                ensureActive()
+                val retry = e is IOException && runAttemptCount < 3
+                dao.progress(id, if (retry) "Повтор позже" else "Ошибка", file?.length() ?: 0)
+                if (retry) Result.retry() else Result.failure()
+            } finally {
+                gate.unlock()
+            }
+        }
+
+    private suspend fun downloadLiked(repo: Repository, id: String): Result =
+        withContext(Dispatchers.IO) {
+            val c = repo.context
+            val dao = repo.dao
+            val remote = id.removePrefix("yd-")
+            val track = dao.byRemote(remote) ?: return@withContext Result.failure()
+            if (dao.audio(track.id) != null) { dao.progress(id, "Готово", 0); return@withContext Result.success() }
+            val prefs = c.settings.data.first()
+            val cap = prefs[intPreferencesKey("dlq")].takeIf { it != 0 }
+            val cm = c.getSystemService(ConnectivityManager::class.java)
+            suspend fun netCheck() {
+                if (
+                    prefs[booleanPreferencesKey("wifi")] == true &&
+                        cm.getNetworkCapabilities(cm.activeNetwork)
+                            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true
+                )
+                    throw IOException("wifi")
+            }
+            if (prefs[booleanPreferencesKey("wifi")] == true && cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
+                dao.progress(id, "Ожидание Wi-Fi", 0)
+                return@withContext Result.retry()
+            }
+            val api =
+                try {
+                    repo.provider()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    dao.progress(id, failure(e), 0)
+                    return@withContext Result.failure()
+                }
+            val dir = stage(c, id).apply { mkdirs() }
+            var last: Exception? = null
+            var offered = false
+
+            // Одна попытка скачать по готовой ссылке. true — успех; Paused пробрасывается выше.
+            suspend fun attempt(url: String, ext: String, label: String): Boolean {
+                val part = File(dir, "track.$ext")
+                try {
+                    netCheck()
+                    dao.progress(id, "Загрузка · $label", 0)
+                    pull(url, part) { read, _ ->
+                        if (dao.progress(id, "Загрузка · $label", read) == 0) throw Paused()
+                        netCheck()
+                    }
+                    if (!isAudio(part)) throw IOException("не аудио")
+                    val hash = sha256File(part)
+                    ensureActive()
+                    dao.progress(id, "Импорт", part.length())
+                    val bytes = part.length()
+                    val actualExt = audioExtension(part) ?: throw IOException("не аудио")
+                    val destination = File(repo.dir, "${track.id}-$hash.$actualExt")
+                    repo.db.withTransaction {
+                        val current = dao.byRemote(remote) ?: error("track missing")
+                        if (!destination.exists()) check(part.renameTo(destination))
+                        val path = destination.path
+                        dao.file(AudioFile(current.id, path, bytes, hash))
+                        dao.pref(UserPreference("source:${current.id}", hash))
+                    }
+                    dao.progress(id, "Готово", bytes)
+                    part.delete()
+                    dir.delete()
+                    analyzeLater(c)
+                    return true
+                } catch (e: Paused) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    last = e
+                    part.delete()
+                    return false
+                }
+            }
+
+            try {
+                // Основной путь — get-file-info: готовые ссылки, качество выбирает сервер.
+                for (tier in tiers(cap)) {
+                    ensureActive()
+                    dao.progress(id, "Запрос · ${tier.label}", 0)
+                    val urls =
+                        try {
+                            api.files(remote, tier.quality, tier.codecs).also {
+                                if (it.isNotEmpty()) offered = true
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            last = e
+                            emptyList()
+                        }
+                    for (u in urls) if (attempt(u, tier.ext, tier.label))
+                        return@withContext Result.success()
+                }
+                // Запасной путь — классический download-info с подписанным XML.
+                val variants =
+                    try {
+                        pickVariants(api.downloadInfo(remote), cap)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        last = e
+                        emptyList()
+                    }
+                for (v in variants) {
+                    ensureActive()
+                    if (v.preview) continue
+                    offered = true
+                    dao.progress(id, "Получение ссылки · ${v.codec} ${v.kbps}", 0)
+                    val link =
+                        try {
+                            Storage.direct(v)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            last = e
+                            continue
+                        }
+                    val ext = v.codec.take(6).filter { it.isLetterOrDigit() }.ifBlank { "bin" }
+                    if (attempt(link, ext, "${v.codec} ${v.kbps}"))
+                        return@withContext Result.success()
+                }
+            } catch (e: Paused) {
+                return@withContext Result.success()
+            }
+            if (!offered && last == null) {
+                // Сервис не отдал ни одного варианта: обычно у аккаунта нет подписки Плюс.
+                dao.progress(id, "Нет вариантов · нужна подписка Плюс", 0)
+                return@withContext Result.success()
+            }
+            val e = last ?: IOException()
+            val retry = io.exempale.provider.transient(e) && runAttemptCount < 3
+            dao.progress(id, if (retry) "Повтор · ${failure(e)}" else "Ошибка · ${failure(e)}", 0)
+            if (retry) Result.retry() else Result.failure()
+        }
+}
+
+/** Уровни качества get-file-info в порядке попыток. cap = null — лучшее доступное. */
+private class Tier(
+    val quality: String,
+    val codecs: List<String>,
+    val label: String,
+    val ext: String,
+)
+
+private fun tiers(cap: Int?): List<Tier> =
+    when (cap) {
+        320 ->
+            listOf(
+                Tier("hq", listOf("mp3"), "MP3 320", "mp3"),
+                Tier("nq", listOf("aac", "he-aac", "mp3"), "AAC/MP3", "m4a"),
+            )
+        null ->
+            listOf(
+                Tier("lossless", listOf("flac"), "FLAC", "flac"),
+                Tier("hq", listOf("mp3"), "MP3 320", "mp3"),
+                Tier("nq", listOf("aac", "he-aac", "mp3"), "AAC/MP3", "m4a"),
+            )
+        else -> listOf(Tier("nq", listOf("aac", "he-aac", "mp3"), "AAC/MP3", "m4a"))
+    }
+
+private fun sha256File(f: File): String {
+    val hash = MessageDigest.getInstance("SHA-256")
+    f.inputStream().use { stream ->
+        val buf = ByteArray(65536)
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            hash.update(buf, 0, n)
+        }
+    }
+    return java.math.BigInteger(1, hash.digest()).toString(16).padStart(64, '0')
+}
+
+private fun isAudio(f: File): Boolean = audioExtension(f) != null
+
+private fun audioExtension(f: File): String? {
+    val head = ByteArray(12)
+    val n = f.inputStream().use { it.read(head) }
+    if (n < 4) return null
+    fun at(i: Int, s: String) = head.copyOfRange(i, i + s.length).decodeToString() == s
+    return when {
+        at(0, "fLaC") -> "flac"
+        at(0, "OggS") -> "ogg"
+        at(4, "ftyp") -> "m4a"
+        at(0, "RIFF") -> "wav"
+        at(0, "ID3") -> "mp3"
+        head[0] == 0xFF.toByte() && head[1].toInt() and 0xF6 == 0xF0 -> "aac"
+        head[0] == 0xFF.toByte() && head[1].toInt() and 0xE0 == 0xE0 -> "mp3"
+        else -> null
+    }
+}
+
+/** Качает ссылку хранилища с ручным переходом по редиректам внутри *.yandex.* */
+private suspend fun pull(url: String, part: File, onChunk: suspend (Long, Long) -> Unit): Long {
+    var target = url
+    var con: HttpsURLConnection? = null
+    try {
+        var hops = 0
+        while (true) {
+            val c = URI(target).toURL().openConnection() as HttpsURLConnection
+            con = c
+            c.connectTimeout = 10000
+            c.readTimeout = 16000
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("Accept-Encoding", "identity")
+            val status = c.responseCode
+            if (status in 300..399) {
+                val loc = c.getHeaderField("Location") ?: throw IOException()
+                c.disconnect()
+                con = null
+                require(++hops < 4)
+                val next = URI(target).resolve(loc)
+                require(next.scheme == "https")
+                require(
+                    next.host?.endsWith(".yandex.net") == true ||
+                        next.host?.endsWith(".yandex.ru") == true
+                )
+                target = next.toString()
+                continue
+            }
+            if (status >= 500 || status == 429) throw IOException("HTTP $status")
+            require(status == 200) { "HTTP $status" }
+            val total = c.contentLengthLong
+            val dir = requireNotNull(part.parentFile)
+            require(total <= 536870912 && dir.usableSpace > maxOf(total, 0L) + 67108864)
+            var read = 0L
+            c.inputStream.use { input ->
+                FileOutputStream(part, false).use { output ->
+                    val buf = ByteArray(65536)
+                    var last = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
+                        read += n
+                        if (android.os.SystemClock.elapsedRealtime() - last > 500) {
+                            require(read <= 536870912 && dir.usableSpace > read + 33554432)
+                            onChunk(read, total)
+                            last = android.os.SystemClock.elapsedRealtime()
+                        }
+                    }
+                }
+            }
+            require(total < 0 || read == total)
+            require(read > 16384)
+            return read
+        }
+    } finally {
+        con?.disconnect()
+    }
+}
+

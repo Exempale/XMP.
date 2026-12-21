@@ -1,0 +1,417 @@
+package io.exempale.xmp
+
+import androidx.activity.compose.*
+import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.*
+
+@Composable
+fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () -> Unit = {}) {
+    var tab by androidx.compose.runtime.saveable.rememberSaveable(search) { mutableIntStateOf(0) }
+    var list by remember(search) { mutableStateOf("") }
+    var sort by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf(false) }
+    var sortMenu by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf<Song?>(null) }
+    val lists by vm.lists.collectAsStateWithLifecycle()
+    val links by vm.links.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    val permission =
+        if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_AUDIO
+        else android.Manifest.permission.READ_EXTERNAL_STORAGE
+    val ask =
+        rememberLauncherForActivityResult(RequestPermission()) { granted ->
+            if (granted) vm.scanDevice()
+            else vm.notice.value = "Доступ не выдан · используйте «Файлы»"
+        }
+    val target = list
+    val files =
+        rememberLauncherForActivityResult(OpenMultipleDocuments()) { vm.load(it, false, target) }
+    val folder =
+        rememberLauncherForActivityResult(OpenDocumentTree()) {
+            if (it != null) vm.load(listOf(it), true, target)
+        }
+    val playable by vm.indexed.collectAsStateWithLifecycle()
+    val visible =
+        remember(all, playable, list, links, sort) {
+            val ids = links.filter { it.list == list }.map { it.id }.toSet()
+            val indexed = playable.associateBy { it.track.id }
+            all.map { indexed[it.track.id] ?: it }
+                .filter {
+                    val t = it.track
+                    list == "" || list == "♥" && t.liked || t.id in ids
+                }.let { songs -> when (sort) { 1 -> songs.sortedBy { it.track.title.lowercase() }; 2 -> songs.sortedBy { it.track.artist.lowercase() }; else -> songs } }
+        }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        if (!search) {
+            Box(Modifier.fillMaxWidth()) {
+                LibraryDots(Modifier.matchParentSize())
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().height(54.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Logo()
+                        Spacer(Modifier.weight(1f))
+                        Btn(Icons.Outlined.Search, "Поиск", action = openSearch)
+                        Box {
+                            Btn(Icons.Outlined.MoreVert, "Меню") { menu = true }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem({ Text("Найти на телефоне") }, { menu = false; ask.launch(permission) })
+                                listOf("", "♥").forEach { name ->
+                                    DropdownMenuItem({ Text(name.ifEmpty { "Все треки" }) }, { list = name; tab=0; menu = false })
+                                }
+                            }
+                        }
+                    }
+                    DotLibraryTitle(Modifier.padding(top = 7.dp, bottom = 22.dp))
+                    LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp), modifier=Modifier.padding(bottom=10.dp)) {
+                        itemsIndexed(listOf("Треки","Артисты","Плейлисты")) { index,title ->
+                            FilterChip(tab==index,{tab=index},{Text(title)},shape=CircleShape,
+                                colors=FilterChipDefaults.filterChipColors(selectedContainerColor=Ruby,selectedLabelColor=androidx.compose.ui.graphics.Color.White))
+                        }
+                    }
+                    if(tab==0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button({ files.launch(arrayOf("audio/*", "application/ogg")) }, Modifier.weight(1f).height(48.dp), enabled = !busy) {
+                            Icon(Icons.Outlined.CreateNewFolder, null, Modifier.size(20.dp)); Spacer(Modifier.width(6.dp)); Text("+ Файлы")
+                        }
+                        OutlinedButton({ folder.launch(null) }, Modifier.weight(1f).height(48.dp), enabled = !busy) {
+                            Icon(Icons.Outlined.FolderOpen, null, Modifier.size(20.dp)); Spacer(Modifier.width(6.dp)); Text("+ Папка")
+                        }
+                    }
+                    Box(Modifier.padding(top = 10.dp)) {
+                        TextButton({ sortMenu = true }) {
+                            Text(listOf("Сначала новые", "По названию", "По исполнителю")[sort], color = androidx.compose.ui.graphics.Color.White)
+                            Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp), tint = Ink)
+                        }
+                        DropdownMenu(sortMenu, { sortMenu = false }) {
+                            listOf("Сначала новые", "По названию", "По исполнителю").forEachIndexed { index, label ->
+                                DropdownMenuItem({ Text(label) }, { sort = index; sortMenu = false })
+                            }
+                        }
+                    }
+                    if (list.isNotEmpty()) TextButton({ list = "" }) { Text("${list} ×") }
+                    }
+                }
+            }
+        } else {
+            SearchPage(vm, playable, { ask.launch(permission) }, { vm.selected.value = it })
+        }
+        if (!search && tab==1) FollowedArtists(vm,openSearch)
+        if (!search && tab==2) PlaylistsTab(vm,playable,lists,links)
+        if (!search && tab==0) LazyColumn {
+                if (visible.isEmpty())
+                    item {
+                        Text(
+                            "Добавьте аудио через «Файлы» или «Папка».",
+                            Modifier.padding(vertical = 24.dp),
+                            color = Ink,
+                        )
+                    }
+                itemsIndexed(visible, key = { _, s -> s.track.id }) { i, s ->
+                    val t = s.track
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .animateItem()
+                            .padding(vertical = 2.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .border(1.dp, androidx.compose.ui.graphics.Color(0xff202020), RoundedCornerShape(18.dp))
+                            .clickable {
+                                if (s.path == null && s.track.remote != null) vm.playRemoteSong(s)
+                                else if (s.path == null) edit = s
+                                else vm.play(visible.filter { it.path != null }, visible.take(i).count { it.path != null })
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(Panel),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (t.art != null)
+                                coil.compose.AsyncImage(
+                                    coverModel(t.art),
+                                    null,
+                                    Modifier.fillMaxSize(),
+                                )
+                            else Icon(Icons.Outlined.MusicNote, null, tint = Ink)
+                        }
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                            Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                t.artist + " · " + if (s.path == null) "Нет файла" else clock(t.ms),
+                                fontSize = 12.sp,
+                                color = Ink,
+                                maxLines = 1,
+                            )
+                        }
+                        Btn(
+                            if (t.liked) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                            "Лайк",
+                            if (t.liked) Red else Ink,
+                        ) {
+                            vm.task {
+                                vm.repo.like(t)
+                                schedule(vm.c)
+                            }
+                        }
+                        Btn(Icons.Outlined.MoreVert, "Действия") { vm.selected.value = s }
+                    }
+                }
+        }
+    }
+    edit?.let { TrackEditor(vm, all, it) { edit = null } }
+}
+
+@Composable
+fun TrackEditor(vm: Model, all: List<Song>, original: Song, close: () -> Unit) {
+    original.let { original ->
+        val s = all.find { it.track.id == original.track.id } ?: original
+        var t by remember { mutableStateOf(s.track) }
+        var name by remember { mutableStateOf("") }
+        var confirm by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { close() },
+            title = { Text("Композиция") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "BPM ${s.bpm?:"—"}  ·  Энергия ${s.energy?.let{(it*100).toInt()}?:"—"}  ·  Бас ${s.bass?.let{(it*100).toInt()}?:"—"}"
+                    )
+                    Text(
+                        "Центр спектра · " +
+                            (s.centroid?.let { "$it Гц" } ?: "—") +
+                            "\nПреобладающий аккорд · " +
+                            (s.tonal ?: "—"),
+                        color = Ink,
+                        fontSize = 13.sp,
+                    )
+                    if (s.path == null && s.track.remote == null) {
+                        Text(
+                            "Нужен ваш аудиофайл. XMP проверит название, артиста и длительность.",
+                            color = Ink,
+                        )
+                        TextButton({
+                            close()
+                            vm.scanDevice()
+                        }) {
+                            Text("Найти на телефоне")
+                        }
+                    }
+                    OutlinedTextField(
+                        t.title,
+                        { t = t.copy(title = it) },
+                        label = { Text("Название") },
+                    )
+                    OutlinedTextField(
+                        t.artist,
+                        { t = t.copy(artist = it) },
+                        label = { Text("Исполнитель") },
+                    )
+                    OutlinedTextField(
+                        t.album,
+                        { t = t.copy(album = it) },
+                        label = { Text("Альбом") },
+                    )
+                    OutlinedTextField(name, { name = it }, label = { Text("Добавить в плейлист") })
+                    OutlinedTextField(
+                        t.genre.orEmpty(),
+                        { t = t.copy(genre = it.takeIf { v -> v.isNotBlank() }) },
+                        label = { Text("Жанр") },
+                    )
+                    OutlinedTextField(
+                        t.language.orEmpty(),
+                        { t = t.copy(language = it.takeIf { v -> v.isNotBlank() }) },
+                        label = { Text("Язык") },
+                    )
+                    OutlinedTextField(
+                        t.mood?.toString().orEmpty(),
+                        {
+                            if (it.isEmpty() || it.toIntOrNull() in 0..100)
+                                t = t.copy(mood = it.toIntOrNull())
+                        },
+                        label = { Text("Настроение 0–100") },
+                    )
+                    OutlinedTextField(
+                        t.popularity?.toString().orEmpty(),
+                        {
+                            if (it.isEmpty() || it.toIntOrNull() in 0..100)
+                                t = t.copy(popularity = it.toIntOrNull())
+                        },
+                        label = { Text("Популярность 0–100") },
+                    )
+                    TextButton({
+                        t =
+                            t.copy(
+                                vocals =
+                                    when (t.vocals) {
+                                        null -> "Вокал"
+                                        "Вокал" -> "Инструментал"
+                                        else -> null
+                                    }
+                            )
+                    }) {
+                        Text("Тип · " + (t.vocals ?: "Неизвестно"))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(t.banned, { t = t.copy(banned = it) })
+                        Text("Исключить из волны")
+                    }
+                    if (s.path != null && !s.path.startsWith("content:"))
+                        TextButton({
+                            if (confirm) {
+                                vm.delete(s)
+                                close()
+                            } else confirm = true
+                        }) {
+                            Text(if (confirm) "Подтвердить удаление копии" else "Удалить копию")
+                        }
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    vm.task {
+                        vm.dao.find(t.id)?.let { current ->
+                            vm.dao.put(
+                                t.copy(
+                                    remote = current.remote,
+                                    liked = current.liked,
+                                    art = current.art,
+                                )
+                            )
+                        }
+                        vm.repo.add(name.trim(), t.id)
+                    }
+                    close()
+                }) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = { TextButton({ close() }) { Text("Назад") } },
+        )
+    }
+}
+
+@Composable
+fun Downloads(vm: Model, all: List<Song>, showHeading: Boolean = true) {
+    val transfers by remember { vm.dao.transfers() }.collectAsStateWithLifecycle(emptyList())
+    var input by remember { mutableStateOf(false) }
+    var url by remember { mutableStateOf("") }
+    var sha by remember { mutableStateOf("") }
+    if (showHeading) Text("Загрузки", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+    Text(
+        "Свои файлы по HTTPS и лайки Яндекса. Качество оригинала. Готовые файлы доступны в медиатеке.",
+        color = Ink,
+        fontSize = 13.sp,
+    )
+    OutlinedButton({ input = true }) { Text("+ Аудио по HTTPS") }
+    if (input)
+        AlertDialog(
+            onDismissRequest = { input = false },
+            title = { Text("Новая загрузка") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        url,
+                        { url = it.trim() },
+                        label = { Text("Прямая ссылка на файл") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        sha,
+                        { sha = it.trim() },
+                        label = { Text("SHA-256, если известна") },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    {
+                        vm.addUrl(url, sha)
+                        input = false
+                        url = ""
+                        sha = ""
+                    },
+                    enabled = url.isNotEmpty(),
+                ) {
+                    Text("В очередь")
+                }
+            },
+            dismissButton = { TextButton({ input = false }) { Text("Отмена") } },
+        )
+    // Подписи считаются один раз на изменение списка, а не на каждую рекомпозицию строки.
+    val names =
+        remember(transfers, all) {
+            transfers.associate { d ->
+                d.id to
+                    if (d.id.startsWith("yd-"))
+                        all.find { it.track.id == "ym-" + d.id.removePrefix("yd-") }
+                            ?.track
+                            ?.let { "♥ ${it.artist} — ${it.title}" } ?: "Трек Яндекса"
+                    else ""
+            }
+        }
+    val shown = transfers.take(40)
+    shown.forEach { d ->
+        val name = names[d.id]?.ifEmpty { "Файл" } ?: "Файл"
+        Row(
+            Modifier.fillMaxWidth().pane().padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${d.state} · ${d.done/1024} КБ", color = Ink, fontSize = 12.sp)
+            }
+            if (d.state != "Готово") {
+                if (d.state == "Пауза" || d.state == "Ошибка")
+                    Btn(Icons.Outlined.PlayArrow, "Продолжить") { vm.transferAction(d, "start") }
+                else Btn(Icons.Outlined.Pause, "Пауза") { vm.transferAction(d, "pause") }
+            }
+            Btn(Icons.Outlined.Close, "Убрать из очереди") { vm.transferAction(d, "remove") }
+        }
+    }
+    if (transfers.size > shown.size)
+        Text("И ещё ${transfers.size - shown.size} — старые скрыты", color = Ink, fontSize = 12.sp)
+}
+
+@Composable
+fun LibraryDots(modifier: Modifier) {
+    Canvas(modifier) {
+        for (i in 0..29) for (j in 0..11) {
+            val x = size.width * .6f + i * size.width / 60f
+            val y = size.height * .12f + j * size.height / 26f
+            val fade = (1f - kotlin.math.abs(i - j * 2f - 6f) / 18f).coerceIn(0f, 1f)
+            if (fade > 0) drawCircle((if (i > 16) Red else androidx.compose.ui.graphics.Color.White).copy(alpha = fade * .25f), 1.2.dp.toPx(), androidx.compose.ui.geometry.Offset(x, y))
+        }
+    }
+}
+
+@Composable
+fun DotLibraryTitle(modifier: Modifier = Modifier) {
+    val glyphs = remember { listOf(
+        "10001/11011/10101/10101/10001/10001/10001", "11111/10000/10000/11110/10000/10000/11111",
+        "01110/01010/01010/01010/10001/11111/10001", "10001/10011/10101/10101/11001/10001/10001",
+        "01110/10001/10001/11111/10001/10001/10001", "11111/00100/00100/00100/00100/00100/00100",
+        "11111/10000/10000/11110/10000/10000/11111", "10001/10010/10100/11000/10100/10010/10001",
+        "01110/10001/10001/11111/10001/10001/10001").map { it.split('/') } }
+    Canvas(modifier.height(32.dp).aspectRatio(53f / 7f)) {
+        val pitch = minOf(size.width / 53f, size.height / 7f)
+        glyphs.forEachIndexed { i, rows -> rows.forEachIndexed { y, row -> row.forEachIndexed { x, dot ->
+            if (dot == '1') drawCircle(androidx.compose.ui.graphics.Color.White, pitch * .32f, androidx.compose.ui.geometry.Offset((i*6+x+.5f)*pitch,(y+.5f)*pitch))
+        } } }
+    }
+}

@@ -1,0 +1,837 @@
+package io.exempale.xmp
+
+import android.media.audiofx.Equalizer
+import android.net.Uri
+import androidx.room.withTransaction
+import androidx.media3.common.*
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.*
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
+import dagger.hilt.android.AndroidEntryPoint
+import java.io.File
+import javax.inject.Inject
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+
+private const val DURATION_KEY = "xmp.durationMs"
+
+fun Player.displayDuration(fallback: Long = 0L): Long =
+    duration.takeIf { it > 0 }
+        ?: currentMediaItem?.mediaMetadata?.extras?.getLong(DURATION_KEY)?.takeIf { it > 0 }
+        ?: fallback.coerceAtLeast(0)
+
+fun Player.displayProgress(fallback: Long = 0L): Float {
+    val total = displayDuration(fallback)
+    return if (total > 0) (currentPosition.toFloat() / total).coerceIn(0f, 1f) else 0f
+}
+
+private fun durationMetadata(ms: Long) = android.os.Bundle().apply {
+    if (ms > 0) putLong(DURATION_KEY, ms)
+}
+
+fun Song.item() =
+    MediaItem.Builder()
+        .setMediaId(track.id)
+        .setUri(
+            if (path?.startsWith("content://") == true) Uri.parse(path)
+            else Uri.fromFile(File(requireNotNull(path)))
+        )
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setExtras(durationMetadata(track.ms))
+                .setArtist(track.artist)
+                .setTitle(track.title)
+                .setAlbumTitle(track.album)
+                .setArtworkUri(
+                    track.art?.let {
+                        if (it.startsWith("/")) Uri.fromFile(File(it)) else Uri.parse(it)
+                    }
+                )
+                .build()
+        )
+        .build()
+
+/**
+ * Прямая ссылка для стрима трека Яндекса через get-file-info; уровни качества — как у загрузок
+ * (настройка «Качество загрузки»). Не скачанные и не лайкнутые треки волна играет этими ссылками.
+ */
+suspend fun Repository.streamUrl(remoteId: String): String? {
+    val cap =
+        context.settings.data
+            .first()[androidx.datastore.preferences.core.intPreferencesKey("dlq")]
+            .takeIf { it != 0 }
+    val tiers =
+        when (cap) {
+            128,
+            192 -> listOf("nq" to listOf("aac", "he-aac", "mp3"))
+            320 -> listOf("hq" to listOf("mp3"), "nq" to listOf("aac", "he-aac", "mp3"))
+            else ->
+                listOf(
+                    "lossless" to listOf("flac"),
+                    "hq" to listOf("mp3"),
+                    "nq" to listOf("aac", "he-aac", "mp3"),
+                )
+        }
+    val api = runCatching { provider() }.getOrNull() ?: return null
+    for ((quality, codecs) in tiers) {
+        val url = runCatching { api.files(remoteId, quality, codecs).firstOrNull() }.getOrNull()
+        if (url != null) return url
+    }
+    return null
+}
+
+/** Элемент очереди для стрима трека Яндекса: mediaId вида yd-<id трека сервиса>. */
+suspend fun streamItem(
+    repo: Repository,
+    r: io.exempale.provider.Remote,
+): androidx.media3.common.MediaItem? {
+    val url = repo.streamUrl(r.id) ?: return null
+    val meta =
+        MediaMetadata.Builder()
+            .setExtras(durationMetadata(r.ms).apply {
+                putStringArray("artistNames", r.performers.map { it.name }.toTypedArray())
+                putStringArray("artistIds", r.performers.map { it.id }.toTypedArray())
+            })
+            .setTitle(r.title)
+            .setArtist(r.artist)
+            .setGenre(r.genre)
+            .setAlbumTitle(r.album)
+            .setArtworkUri(r.cover?.let { Uri.parse(it) })
+            .build()
+    return MediaItem.Builder().setMediaId("yd-" + r.id).setUri(url).setMediaMetadata(meta).build()
+}
+
+fun waveQueue(local: List<MediaItem>, remote: List<MediaItem>, profile: Profile, known: Set<String>): List<MediaItem> {
+    val (fresh, familiar) = (remote + (if(profile.onlyNew || !profile.downloaded) emptyList() else local)).distinctBy { it.mediaId }.partition { it.mediaId !in known }
+    val newItems = diverseArtists(fresh, { it.mediaMetadata.artist?.toString().orEmpty() }).iterator()
+    val oldItems = diverseArtists(familiar, { it.mediaMetadata.artist?.toString().orEmpty() }).iterator()
+    val share = if (profile.onlyNew) 100 else profile.values[0].coerceIn(0, 100)
+    return buildList {
+        var newCount = 0
+        while ((share > 0 && newItems.hasNext()) || (share < 100 && oldItems.hasNext())) {
+            if (share > 0 && newItems.hasNext() &&
+                (share == 100 || !oldItems.hasNext() || newCount * 100 < (size + 1) * share)) {
+                add(newItems.next())
+                newCount++
+            } else if (share < 100 && oldItems.hasNext()) add(oldItems.next())
+        }
+    }
+}
+
+fun knownWaveIds(library: List<Song>, rows: List<io.exempale.provider.Remote>, played: Set<String>): Set<String> =
+    played + library.filterNot(::isNew).map { it.track.id } +
+        rows.filterNot { remoteIsNew(it, library, played) }.map { "yd-${it.id}" }
+
+fun artworkRequest(context: android.content.Context, url: String) =
+    coil.request.ImageRequest.Builder(context).data(url).size(400).crossfade(false).build()
+
+suspend fun streamItems(repo: Repository, rows: List<io.exempale.provider.Remote>): List<MediaItem> = coroutineScope {
+    val gate = kotlinx.coroutines.sync.Semaphore(4)
+    val loader = coil.Coil.imageLoader(repo.context)
+    rows.take(6).forEach { row ->
+        row.cover?.let { loader.enqueue(artworkRequest(repo.context, it)) }
+    }
+    rows.map { row -> async {
+        gate.acquire()
+        try {
+            streamItem(repo, row)?.also { item ->
+                item.mediaMetadata.artworkUri?.toString()?.let {
+                    coil.Coil.imageLoader(repo.context).enqueue(artworkRequest(repo.context, it))
+                }
+            }
+        } finally { gate.release() }
+    } }.awaitAll().filterNotNull()
+}
+
+object Audio {
+    var engine: Playback? = null
+    val error = MutableStateFlow("")
+    val meter = MutableStateFlow(0f)
+}
+
+@AndroidEntryPoint
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+class Playback : MediaLibraryService(), Player.Listener {
+    @Inject lateinit var repo: Repository
+    private lateinit var player: ExoPlayer
+    private lateinit var session: MediaLibrarySession
+    private lateinit var audioCache: SimpleCache
+    private lateinit var cacheFactory: CacheDataSource.Factory
+    private var preloadJob: Job? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
+        CoroutineExceptionHandler { _, error ->
+            android.util.Log.e("XMP.Playback", "Playback task failed", error)
+            Audio.error.value = "Не удалось выполнить действие"
+        })
+    private val prefs by lazy { getSharedPreferences("queue", 0) }
+    private var sleep: Job? = null
+    private var eq: Equalizer? = null
+    private var id: String? = null
+    private var event: PlaybackHistory? = null
+    private var runningSince: Long? = null
+    private var previousId: String? = null
+    var playbackSource = "Медиатека"
+    private val writes = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    private val writer = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    private var songs = emptyList<Song>()
+    private val libraryReady = CompletableDeferred<Unit>()
+    private var failures = 0
+    private var cachedQueue = ""
+
+    fun queued(key: String) =
+        (0 until player.mediaItemCount).any { player.getMediaItemAt(it).mediaId == key }
+
+    var wave = false
+    var mix = 0
+    var activeProfile: Profile? = null
+    var suggestions = emptySet<String>()
+    private var refreshing: Job? = null
+    private var lastRequest = 0L
+    private var warm: Deferred<List<MediaItem>>? = null
+    private var warmProfile: Profile? = null
+    private var warmAt = 0L
+    private var startJob: Job? = null
+    private var waveTicket = 0
+    private var waveArtist: io.exempale.provider.Performer? = null
+
+    private suspend fun artistBatch(artist: io.exempale.provider.Performer, profile: Profile,
+        limit: Int, excluded: Set<String>, played: Set<String>): List<MediaItem> {
+        val api = repo.provider()
+        val artistId = requireNotNull(artist.id)
+        val rows = try { api.station("artist:$artistId") }
+            catch (e: Exception) { currentCoroutineContext().ensureActive(); emptyList() }
+        val candidates = rows.filterNot { "yd-"+it.id in excluded }.ifEmpty {
+            val top = api.artist(artistId).tracks
+            val seed = top.randomOrNull() ?: return emptyList()
+            val related = try { api.similar(seed.id) }
+                catch (e: Exception) { currentCoroutineContext().ensureActive(); emptyList() }
+            top + related
+        }
+        val pool = songs
+        val local = pool.filter { it.path != null }.associateBy { it.track.remote }
+        val chosen = withContext(Dispatchers.Default) {
+            diverseArtists(discovery(candidates, pool, profile, played), { it.artist })
+                .filter { "yd-"+it.id !in excluded && local[it.id]?.track?.id !in excluded }.take(limit)
+        }
+        val streams = streamItems(repo, chosen.filter { local[it.id] == null }).associateBy { it.mediaId }
+        return waveQueue(chosen.mapNotNull { local[it.id]?.item() },streams.values.toList(),profile,
+            knownWaveIds(pool,chosen,played)).take(limit)
+    }
+
+    private suspend fun batch(selected: Profile, kind: Int, limit: Int, excluded: Set<String>): List<MediaItem> {
+        libraryReady.await()
+        val pool = songs
+        val seed = pool.find { it.track.id == id }
+        val played = repo.dao.playedRemoteIds().toSet() + listOfNotNull(id) + excluded
+        if (kind == -1) {
+            val artist = waveArtist ?: return emptyList()
+            return try { artistBatch(artist, selected, limit, excluded, played) }
+            catch (e: Exception) { currentCoroutineContext().ensureActive(); emptyList() }
+        }
+        val rows = if (selected.mode == "OFFLINE") emptyList() else
+            runCatching { recommendationRows(repo.provider(), pool, seed, kind) }.getOrDefault(emptyList())
+        val shown = withContext(Dispatchers.Default) { discovery(rows, pool, selected, played) }
+        val candidates = diverseArtists(shown.filter { r ->
+            "yd-${r.id}" !in excluded && pool.none {
+                it.path != null && (it.track.remote == r.id || matches(it.track, r.title, r.artist, r.ms))
+            }
+        }, { it.artist }, player.mediaMetadata.artist?.toString()).take(limit)
+        val local = withContext(Dispatchers.Default) {
+            rank(pool, selected, seed, kind, matchCandidates(pool, shown))
+                .filterNot { it.track.id in excluded || (selected.values[0] == 100 && it.track.remote?.let { remote -> "yd-$remote" in played } == true) }
+                .take(limit)
+        }
+        val streams = streamItems(repo, candidates)
+        return waveQueue(local.map { it.item() }, streams, selected, knownWaveIds(pool, shown, played)).take(limit)
+    }
+
+    fun warmWave(profile: Profile) {
+        if (wave || startJob?.isActive == true || (profile.mode != "OFFLINE" && !getSharedPreferences("private", 0).contains("auth"))) return
+        if (warmProfile == profile && warm != null && (warm?.isActive == true || System.currentTimeMillis() - warmAt < 120000)) return
+        warm?.cancel()
+        warmProfile = profile
+        warmAt = System.currentTimeMillis()
+        warm = scope.async {
+            batch(profile, 0, 3, emptySet()).also { preloadAudio(it) }
+        }
+    }
+
+    private fun preloadAudio(items: List<MediaItem>) {
+        preloadJob?.cancel()
+        preloadJob = scope.launch(Dispatchers.IO) {
+            items.asSequence().mapNotNull { it.localConfiguration?.uri }
+                .filter { it.scheme == "https" }.take(2).forEach { uri ->
+                    ensureActive()
+                    val spec = DataSpec.Builder().setUri(uri).setLength(768L * 1024).build()
+                    runCatching { CacheWriter(cacheFactory.createDataSource(), spec, null, null).cache() }
+                }
+        }
+    }
+
+    private fun acceptsQueued(item: MediaItem, profile: Profile, history: Set<String>): Boolean {
+        val key = item.mediaId
+        val remote = key.takeIf { it.startsWith("yd-") }?.removePrefix("yd-")
+        if (remote == null && (profile.onlyNew || !profile.downloaded)) return false
+        val meta = item.mediaMetadata
+        val duration = meta.extras?.getLong(DURATION_KEY) ?: 0L
+        var heard = key in history
+        var fresh = !heard
+        for (song in songs) {
+            val t = song.track
+            if (t.id != key && (remote == null || t.remote != remote) &&
+                !matches(t, meta.title.toString(), meta.artist.toString(), duration)) continue
+            if (t.banned || (!profile.downloaded && song.path != null)) return false
+            if (song.countPlayed > 0 || (t.remote != null && "yd-"+t.remote in history)) heard = true
+            if (!isNew(song)) fresh = false
+        }
+        return (!heard || profile.values[7] > 0) && freshnessAllows(fresh && !heard, profile)
+    }
+
+    fun startWave(profile: Profile, kind: Int, artist: io.exempale.provider.Performer? = null) {
+        val prepared = warm?.takeIf { kind == 0 && warmProfile == profile && System.currentTimeMillis() - warmAt < 120000 }
+        if (prepared == null) warm?.cancel()
+        warm = null
+        configureWave(profile, kind)
+        waveArtist = artist
+        val previous = player.currentMediaItem?.mediaId
+        if (profile.onlyNew || profile.values[7]==0) player.repeatMode = Player.REPEAT_MODE_OFF
+        val strict = profile.onlyNew || !profile.downloaded || profile.values[7]==0
+        if (strict) player.pause()
+        val ticket = waveTicket
+        startJob = scope.launch {
+            val current = previous
+            val history = repo.dao.playedRemoteIds().toSet() + listOfNotNull(current)
+            if (strict) player.clearMediaItems()
+            val cached = prepared?.await().orEmpty().filter {
+                it.mediaId != current && acceptsQueued(it, profile, history)
+            }
+            val initial = cached.ifEmpty {
+                batch(profile, kind, 3, setOfNotNull(current)).filter { acceptsQueued(it, profile, history) }
+            }
+            if (ticket != waveTicket) return@launch
+            if (initial.isEmpty()) {
+                Audio.error.value = "Нет треков, подходящих настройкам волны"
+                configureWave(null, 0)
+                return@launch
+            }
+            player.setMediaItems(initial)
+            player.prepare()
+            player.play()
+            refreshCandidates(force = true)
+        }
+        startJob?.invokeOnCompletion { scope.launch { updateWidgets() } }
+    }
+
+    fun refreshCandidates(force: Boolean = false) {
+        val selected = activeProfile ?: return
+        val remaining = player.mediaItemCount - player.currentMediaItemIndex - 1
+        if (!wave || refreshing?.isActive == true || (!force && (remaining > 6 || System.currentTimeMillis() - lastRequest < 12000))) return
+        lastRequest = System.currentTimeMillis()
+        val ticket = waveTicket
+        refreshing = scope.launch {
+            val excluded = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
+            val next = batch(selected, mix, 10, excluded)
+            if (ticket != waveTicket || next.isEmpty()) return@launch
+            val history = repo.dao.playedRemoteIds().toSet()
+            if (ticket != waveTicket) return@launch
+            val ended = player.playbackState == Player.STATE_ENDED
+            val existing = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
+            val additions = next.filter { it.mediaId !in existing && acceptsQueued(it,selected,history) }
+            if (additions.isEmpty()) return@launch
+            val oldIndex = player.mediaItemCount
+            player.addMediaItems(additions)
+            if (oldIndex <= player.currentMediaItemIndex + 1) preloadAudio(additions)
+            if (ended) {
+                player.seekToDefaultPosition(oldIndex)
+                player.prepare()
+                player.play()
+            }
+            val trim = (player.currentMediaItemIndex - 15).coerceAtLeast(0)
+            if (trim > 0) player.removeMediaItems(0, trim)
+        }
+    }
+
+    fun configureWave(profile: Profile?, kind: Int) {
+        waveTicket++
+        startJob?.cancel()
+        refreshing?.cancel()
+        lastRequest = 0L
+        activeProfile = profile
+        mix = kind
+        waveArtist = null
+        wave = profile != null
+        suggestions = emptySet()
+    }
+
+    override fun onPlaybackStateChanged(state: Int) {
+        if(state==Player.STATE_ENDED) checkpoint(finish=true,end=true)
+        if (state == Player.STATE_ENDED && wave && startJob?.isActive != true) refreshCandidates(force = true)
+    }
+
+    var normalize = false
+        set(v) {
+            field = v
+            gain()
+        }
+
+    fun gain() {
+        val db = songs.find { it.track.id == id }?.db
+        player.volume =
+            if (normalize && db != null)
+                Math.pow(10.0, (-18.0 - db) / 20).toFloat().coerceIn(.1f, 1f)
+            else 1f
+    }
+
+    private var seekJob: Job? = null
+
+    fun seekStream(id: String?, target: Long) {
+        val item = player.currentMediaItem ?: return
+        if (item.mediaId != id) return
+        seekJob?.cancel()
+        if (player.isCurrentMediaItemSeekable || target == 0L) {
+            player.seekTo(target)
+            return
+        }
+        if (!item.mediaId.startsWith("yd-")) {
+            Audio.error.value = "Для этого источника перемотка недоступна"
+            return
+        }
+        seekJob = scope.launch {
+            try {
+                val url = repo.provider().files(item.mediaId.removePrefix("yd-"),"hq",listOf("mp3")).first()
+                ensureActive()
+                if (player.currentMediaItem != item) return@launch
+                if (!player.isCurrentMediaItemSeekable) {
+                    val index = player.currentMediaItemIndex
+                    val seekable = item.buildUpon().setUri(url).setMimeType(MimeTypes.AUDIO_MPEG).build()
+                    player.replaceMediaItem(index, seekable)
+                    player.prepare()
+                }
+                player.seekTo(target)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Audio.error.value = "Не удалось перемотать поток" }
+        }
+    }
+
+    fun presets() =
+        runCatching {
+                val effect =
+                    eq
+                        ?: Equalizer(0, player.audioSessionId.also { require(it > 0) }).also {
+                            eq = it
+                        }
+                List(effect.numberOfPresets.toInt()) { effect.getPresetName(it.toShort()) }
+            }
+            .getOrDefault(emptyList())
+
+    fun preset(index: Int) =
+        runCatching {
+                requireNotNull(eq).apply {
+                    if (index >= 0) usePreset(index.toShort())
+                    enabled = index >= 0
+                    selectedPreset = index
+                }
+            }
+            .isSuccess
+
+    var sleepUntil = 0L
+        private set
+    var selectedPreset = -1
+        private set
+
+    fun timer(minutes: Int) {
+        sleepUntil = if (minutes > 0) android.os.SystemClock.elapsedRealtime() + minutes * 60000L else 0L
+        sleep?.cancel()
+        if (minutes > 0)
+            sleep =
+                scope.launch {
+                    delay(minutes * 60000L)
+                    player.pause()
+                }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        writer.launch {
+            for (row in writes) {
+                try { row() } catch (e: Exception) { android.util.Log.e("XMP","History write failed",e) }
+            }
+        }
+        audioCache = SimpleCache(File(cacheDir, "wave-audio"), LeastRecentlyUsedCacheEvictor(64L * 1024 * 1024), StandaloneDatabaseProvider(this))
+        cacheFactory = CacheDataSource.Factory().setCache(audioCache)
+            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(this))
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        player =
+            ExoPlayer.Builder(this, Reactive(this))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory,
+                    androidx.media3.extractor.DefaultExtractorsFactory()
+                        .setConstantBitrateSeekingEnabled(true)
+                        .setConstantBitrateSeekingAlwaysEnabled(true)
+                        .setMp3ExtractorFlags(androidx.media3.extractor.mp3.Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)))
+                .setAudioAttributes(AudioAttributes.DEFAULT, true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_LOCAL)
+                .build()
+        session =
+            MediaLibrarySession.Builder(this, player, object : MediaLibrarySession.Callback {})
+                .build()
+        Audio.engine = this
+        player.setPreloadConfiguration(ExoPlayer.PreloadConfiguration(20_000_000L))
+        player.addListener(this)
+        scope.launch {
+            var first = true
+            repo.playable.collect { list ->
+                songs = list
+                val active = activeProfile
+                if (wave && active != null && (active.onlyNew || !active.downloaded || active.values[7]==0)) {
+                    for (i in player.mediaItemCount-1 downTo player.currentMediaItemIndex+1) {
+                        if (!acceptsQueued(player.getMediaItemAt(i), active, emptySet())) player.removeMediaItem(i)
+                    }
+                }
+                updateWidgets()
+                if (first && player.mediaItemCount == 0) {
+                    wave = prefs.getBoolean("wave", false)
+                    mix = prefs.getInt("mix", 0)
+                    waveArtist = prefs.getString("waveArtistId", null)?.let {
+                        io.exempale.provider.Performer(it, prefs.getString("waveArtistName", null).orEmpty())
+                    }
+                    if (wave)
+                        activeProfile =
+                            prefs.getString("profile", null)?.let {
+                                kotlinx.serialization.json.Json.decodeFromString<Profile>(it)
+                            }
+                    val lookup = songs.filter { song ->
+                        val profile = activeProfile
+                        song.path != null && (!wave || profile == null ||
+                            (profile.downloaded && !profile.onlyNew && !song.track.banned &&
+                                (profile.values[7]>0 || song.countPlayed==0)))
+                    }.associateBy { it.track.id }
+                    val items =
+                        prefs.getString("ids", "").orEmpty().split(",").mapNotNull {
+                            lookup[it]?.item()
+                        }
+                    if (items.isNotEmpty()) {
+                        player.setMediaItems(
+                            items,
+                            items
+                                .indexOfFirst { it.mediaId == prefs.getString("id", "") }
+                                .coerceAtLeast(0),
+                            prefs.getLong("pos", 0).let { pos ->
+                                if (
+                                    pos + 700 >= (lookup[prefs.getString("id", "")]?.track?.ms ?: 0)
+                                )
+                                    0L
+                                else pos
+                            },
+                        )
+                        player.prepare()
+                    }
+                }
+                first = false
+                libraryReady.complete(Unit)
+            }
+        }
+        scope.launch {
+            repo.context.settings.data.map { prefs ->
+                prefs[androidx.datastore.preferences.core.stringPreferencesKey("wave")]?.let {
+                    runCatching { kotlinx.serialization.json.Json.decodeFromString<Profile>(it) }.getOrNull()
+                } ?: Profile()
+            }.distinctUntilChanged().collect { warmWave(it) }
+        }
+        scope.launch {
+            var ticks = 0
+            var idleTicks = 0
+            while (isActive) {
+                delay(500)
+                if (!wave && ++idleTicks % 30 == 0) warmWave(warmProfile ?: Profile())
+                if (wave && player.playbackState == Player.STATE_ENDED && startJob?.isActive != true) refreshCandidates()
+                if (player.isPlaying) {
+                    if (ticks % 10 == 0) checkpoint()
+                    failures = 0
+                    if (ticks % 20 == 0) updateWidgets()
+                    if (++ticks % 10 == 0) { save(); if (wave) refreshCandidates() }
+                }
+            }
+        }
+    }
+
+    private fun currentTrack(): Track? {
+        val key = player.currentMediaItem?.mediaId ?: return null
+        return songs.find { it.track.id == key || (key.startsWith("yd-") && it.track.remote == key.removePrefix("yd-")) }?.track
+    }
+
+    fun widgetLike() {
+        val key = player.currentMediaItem?.mediaId ?: return
+        val track = currentTrack()
+        val meta = player.mediaMetadata
+        val duration = player.displayDuration()
+        scope.launch {
+            runCatching {
+                if (track != null && !key.startsWith("device-")) repo.like(track)
+                else if (key.startsWith("yd-")) {
+                    val remote = io.exempale.provider.Remote(key.removePrefix("yd-"), meta.title.toString(),
+                        meta.artist?.toString().orEmpty(), meta.albumTitle?.toString().orEmpty(),
+                        meta.artworkUri?.toString(), duration, null, null)
+                    val added = repo.db.withTransaction {
+                        repo.dao.queue(PendingSyncAction(remote.id,true))
+                        repo.merge(remote,true)
+                    }
+                    markLike(added)
+                    enqueuePriority(repo,added)
+                } else if (key.startsWith("device-")) {
+                    val source = songs.find { it.track.id == key }?.path ?: return@launch
+                    repo.import(listOf(Uri.parse(source)),false,"♥") {}
+                } else return@launch
+                schedule(this@Playback)
+            }.onFailure { Audio.error.value = "Не удалось изменить лайк" }
+        }
+    }
+
+    private var widgetStart: Job? = null
+
+    fun performWidgetCommand(command: String) {
+        if (!::player.isInitialized) return
+        when (command) {
+            "xmp.play" -> {
+                if (widgetStart?.isActive == true || startJob?.isActive == true) {
+                    widgetStart?.cancel()
+                    configureWave(null, 0)
+                    player.pause()
+                } else if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) {
+                    player.pause()
+                } else {
+                    widgetStart = scope.launch {
+                        libraryReady.await()
+                        if (player.mediaItemCount == 0) {
+                            val json = repo.context.settings.data.first()[androidx.datastore.preferences.core.stringPreferencesKey("wave")]
+                            val selected = json?.let { runCatching { kotlinx.serialization.json.Json.decodeFromString<Profile>(it) }.getOrNull() } ?: Profile()
+                            startWave(selected, 0)
+                        } else {
+                            if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition(0)
+                            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                            player.play()
+                        }
+                    }
+                    widgetStart?.invokeOnCompletion { scope.launch { updateWidgets() } }
+                }
+            }
+            "xmp.prev" -> if (player.mediaItemCount > 0) player.seekToPrevious()
+            "xmp.next" -> if (player.hasNextMediaItem()) player.seekToNext()
+                else if (wave) refreshCandidates(force = true)
+            "xmp.heart" -> widgetLike()
+            "xmp.shuffle" -> player.shuffleModeEnabled = !player.shuffleModeEnabled
+            "xmp.repeat" -> player.repeatMode =
+                if (player.repeatMode == Player.REPEAT_MODE_OFF) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        }
+        updateWidgets(seek = command == "xmp.prev" || command == "xmp.next")
+    }
+
+    override fun onEvents(player: Player, events: Player.Events) {
+        if (events.containsAny(Player.EVENT_MEDIA_METADATA_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_TIMELINE_CHANGED,
+                Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_POSITION_DISCONTINUITY)) {
+            updateWidgets(seek = events.contains(Player.EVENT_POSITION_DISCONTINUITY))
+        }
+    }
+
+    private var widgetJob: Job? = null
+    private var widgetCover: android.graphics.Bitmap? = null
+    private var widgetUri: String? = null
+    fun updateWidgets(force: Boolean = false, seek: Boolean = false) {
+        if (!::player.isInitialized || Audio.engine !== this) return
+        val manager = android.appwidget.AppWidgetManager.getInstance(this)
+        if (listOf(MusicWidget::class.java, CompactWidget::class.java).all { manager.getAppWidgetIds(android.content.ComponentName(this, it)).isEmpty() }) return
+        val art = player.mediaMetadata.artworkUri?.toString()
+        if (art != widgetUri) {
+            widgetUri = art
+            widgetCover = null
+            widgetJob?.cancel()
+            if (art != null) widgetJob = scope.launch {
+                val result = coil.Coil.imageLoader(this@Playback).execute(coil.request.ImageRequest.Builder(this@Playback).data(art).size(160).transformations(coil.transform.RoundedCornersTransformation(30f)).allowHardware(false).build())
+                if (widgetUri == art) {
+                    widgetCover = (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    updateWidgets()
+                }
+            }
+        }
+        renderWidgets(this, player, widgetCover, currentTrack()?.liked == true, force, seek, widgetStart?.isActive == true || startJob?.isActive == true)
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+
+    private fun save() {
+        if (
+            player.currentMediaItem?.mediaId?.let {
+                // Ссылки стримов короткоживущие — очередь из них не восстанавливаем.
+                it.startsWith("stream-") || it.startsWith("device-") || it.startsWith("yd-")
+            } == true
+        )
+            return
+        val current =
+            player.currentMediaItem
+                ?: run {
+                    prefs.edit().clear().apply()
+                    return
+                }
+        prefs
+            .edit()
+            .putString("ids", cachedQueue)
+            .putBoolean("wave", wave)
+            .putInt("mix", mix)
+            .putString("waveArtistId", waveArtist?.id)
+            .putString("waveArtistName", waveArtist?.name)
+            .putString(
+                "profile",
+                activeProfile?.let {
+                    kotlinx.serialization.json.Json.encodeToString(Profile.serializer(), it)
+                },
+            )
+            .putString("id", current.mediaId)
+            .putLong("pos", player.currentPosition)
+            .apply()
+    }
+
+    private fun begin() {
+        val item = player.currentMediaItem ?: return
+        val t = currentTrack()
+        if (event == null) {
+            val now = System.currentTimeMillis()
+            val remote = t?.remote ?: item.mediaId.takeIf { it.startsWith("yd-") }?.removePrefix("yd-")
+            val profileName = when(mix) {
+                -1 -> waveArtist?.name
+                0 -> "Моя волна"
+                1 -> "Похожие"
+                2 -> "Любимые исполнители"
+                3 -> "Открытия"
+                4 -> "Энергия"
+                5 -> "Спокойное"
+                else -> namedProfile
+            }
+            event = PlaybackHistory(
+                key = -java.util.UUID.randomUUID().mostSignificantBits.and(Long.MAX_VALUE).coerceAtLeast(1),
+                id = item.mediaId, at = now, started = now, heard = 0, skipped = false,
+                title = item.mediaMetadata.title?.toString(), artist = item.mediaMetadata.artist?.toString(),
+                genre = t?.genre ?: item.mediaMetadata.genre?.toString(),
+                source = if(wave) "Волна" else playbackSource,
+                mode = if(wave) activeProfile?.mode else null, profile = if(wave) profileName else null,
+                online = item.localConfiguration?.uri?.scheme in listOf("https","http"),
+                liked = false, remoteId = remote, repeated = previousId == item.mediaId,
+                duration = player.displayDuration(t?.ms ?: 0).takeIf { it>0 }, finished=false
+            )
+            previousId = item.mediaId
+        }
+        if (runningSince == null) runningSince = android.os.SystemClock.elapsedRealtime()
+    }
+
+    var namedProfile: String? = null
+
+    private fun checkpoint(finish:Boolean=false, end:Boolean=false, skip:Boolean=false) {
+        val old = event ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val delta = runningSince?.let { (now-it).coerceAtLeast(0) } ?: 0L
+        val total = old.heard + delta
+        val row = old.copy(at=if(runningSince!=null) System.currentTimeMillis() else old.at,
+            heard=total, finished=finish, skipped=skip,
+            completed=if(finish) end && (old.duration?.let { total+1000>=it } ?: true) else null)
+        if(total>0) writes.trySend { repo.dao.log(row) }
+        event = if(finish) null else row
+        runningSince = if(!finish && player.isPlaying) now else null
+    }
+
+    fun markLike(track:Track) {
+        val row=event ?: return
+        if(track.liked && (row.id==track.id || row.remoteId!=null && row.remoteId==track.remote)) {
+            event=row.copy(liked=true)
+            checkpoint()
+        }
+    }
+
+    suspend fun resetListening() {
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        writes.send {
+            try { repo.dao.resetHistory(); done.complete(Unit) }
+            catch (e: Exception) { done.completeExceptionally(e) }
+        }
+        event=null
+        runningSince=null
+        previousId=null
+        if(player.isPlaying) begin()
+        done.await()
+    }
+
+    override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+        cachedQueue =
+            (0 until player.mediaItemCount).joinToString(",") { player.getMediaItemAt(it).mediaId }
+        save()
+    }
+
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        val auto = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+        checkpoint(finish=true,end=auto,skip=!auto && player.playerError==null)
+        id = mediaItem?.mediaId
+        val next = player.nextMediaItemIndex
+        if (next != C.INDEX_UNSET && next != player.currentMediaItemIndex) {
+            val upcoming = player.getMediaItemAt(next)
+            preloadAudio(listOf(upcoming))
+            upcoming.mediaMetadata.artworkUri?.toString()?.takeIf { it.startsWith("https://") }?.let {
+                coil.Coil.imageLoader(this).enqueue(artworkRequest(this, it))
+            }
+        }
+        if(player.isPlaying) begin()
+        if (wave && startJob?.isActive != true) refreshCandidates()
+        gain()
+        save()
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if(isPlaying) begin()
+        if (!isPlaying) {
+            save()
+            checkpoint(finish=player.playbackState==Player.STATE_ENDED,end=player.playbackState==Player.STATE_ENDED)
+        }
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        Audio.error.value =
+            when (error.errorCode) {
+                PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+                    "Файл не найден. Повторите импорт."
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "Сервер отклонил ссылку на аудио"
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
+                    "Проверьте интернет и повторите воспроизведение"
+                else -> "Не удалось воспроизвести · " + error.errorCodeName
+            }
+        if (++failures < 4 && player.hasNextMediaItem())
+            scope.launch {
+                yield()
+                player.seekToNextMediaItem()
+                player.prepare()
+                player.play()
+            }
+    }
+
+    override fun onDestroy() {
+        save()
+        checkpoint(finish=true)
+        writes.close()
+        runCatching { player.pause(); updateWidgets(force = true) }
+        Audio.engine = null
+        scope.cancel()
+        eq?.release()
+        player.removeListener(this)
+        session.release()
+        player.release()
+        audioCache.release()
+        super.onDestroy()
+    }
+}

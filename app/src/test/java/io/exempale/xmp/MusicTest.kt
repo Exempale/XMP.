@@ -1,0 +1,77 @@
+package io.exempale.xmp
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class MusicTest {
+    val t = Track("a", "One", "Artist", ms = 50000)
+    val s = Song(t, "file", 1L, null, null, null, null, null, 0, 0, null, 0)
+
+    @Test
+    fun matchingRequiresDuration() {
+        assertTrue(matches(t, "ONE", "artist", 51500))
+        assertFalse(matches(t, "One", "Artist", 53000))
+        assertFalse(matches(t, "One", "Artist", 0))
+    }
+
+    @Test
+    fun excludesUnavailable() {
+        assertEquals(
+            listOf(s),
+            rank(
+                listOf(s, s.copy(path = null), s.copy(track = t.copy(banned = true))),
+                Profile(),
+                null,
+                0,
+                emptySet(),
+            ),
+        )
+    }
+
+    @Test
+    fun unknownTempoIsNotZero() {
+        val p = Profile(filters = listOf("90-130", "", "", "", "", "", ""))
+        assertEquals(listOf(s), rank(listOf(s, s.copy(bpm = 140)), p, null, 0, emptySet()))
+    }
+
+    @Test
+    fun acousticPreference() {
+        val a = s.copy(energy = .05f)
+        val b = s.copy(energy = .98f)
+        assertEquals(b, rank(listOf(a, b), Profile(), null, 4, emptySet()).first())
+        assertEquals(a, rank(listOf(b, a), Profile(), null, 5, emptySet()).first())
+    }
+
+    @Test
+    fun avoidsRepeats() {
+        val b =
+            s.copy(
+                track = t.copy(id = "b"),
+                lastAt = System.currentTimeMillis(),
+                countPlayed = 1,
+                skips = 1,
+            )
+        assertEquals(s, rank(listOf(b, s), Profile(), b, 0, emptySet()).first())
+    }
+
+    @Test
+    fun steadySilence() {
+        val m = Measure(8000)
+        repeat(80000) { m.sample(0.0) }
+        assertNull(m.result("a").bpm)
+    }
+
+    @Test
+    fun pureTone() {
+        val m = Measure(44100)
+        repeat(441000) { m.sample(.125 * kotlin.math.sin(2 * Math.PI * 110 * it / 44100)) }
+        assertNull(m.result("sine").bpm)
+    }
+
+    @Test
+    fun pulseTrain() {
+        val m = Measure(8000)
+        repeat(80000) { m.sample(if (it % 4000 < 80) .5 else 0.0) }
+        assertEquals(120, m.result("a").bpm)
+    }
+}

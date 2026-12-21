@@ -1,0 +1,469 @@
+package io.exempale.xmp
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+@Composable
+fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wave: () -> Unit) {
+    var editProfile by rememberSaveable { mutableStateOf(false) }
+    val config by vm.config.collectAsStateWithLifecycle()
+    val states by remember { vm.dao.states() }.collectAsStateWithLifecycle(emptyList())
+    val pending by remember { vm.dao.unsent() }.collectAsStateWithLifecycle(0)
+    val transfers by remember { vm.dao.transfers() }.collectAsStateWithLifecycle(emptyList())
+    val profiles by vm.profiles.collectAsStateWithLifecycle()
+    val connected by vm.authenticated.collectAsStateWithLifecycle()
+    val stats =
+        remember(all) {
+            Triple(
+                all.count { it.track.liked },
+                all.count { it.path != null },
+                all.sumOf { it.bytes ?: 0L },
+            )
+        }
+    val syncing = status.contains("Свер", true) || status.contains("Синхронизация", true)
+    var accountOpen by rememberSaveable { mutableStateOf(false) }
+    var downloadsOpen by rememberSaveable { mutableStateOf(false) }
+    var audioOpen by rememberSaveable { mutableStateOf(false) }
+    var backupOpen by rememberSaveable { mutableStateOf(false) }
+    var logout by remember { mutableStateOf(false) }
+    var timer by rememberSaveable { mutableIntStateOf(0) }
+    val backup =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json")
+        ) {
+            it?.let { vm.backup(it, false) }
+        }
+    val restore =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+            it?.let { vm.backup(it, true) }
+        }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 3.dp)) {
+            LibraryDots(Modifier.matchParentSize())
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Logo()
+                ProfileTitle()
+            }
+        }
+        Column(
+            Modifier.fillMaxWidth().pane(22).padding(15.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ProfileImage(config[avatarKey],53) { editProfile = true }
+                Column(Modifier.weight(1f).clickable { editProfile = true }) {
+                    Text(config[displayNameKey].orEmpty().ifBlank { "Мой профиль" },
+                        fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines=1, overflow=TextOverflow.Ellipsis)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier.size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (connected) Color(0xff64d499) else Ink)
+                        )
+                        Text(
+                            if (connected) status.ifBlank { "Подключено" }
+                            else "Аккаунт не подключён",
+                            color = Ink,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Btn(Icons.Outlined.Edit, "Редактировать профиль") { editProfile = true }
+                if (connected)
+                    Btn(Icons.Outlined.Sync, "Обновить", Red) {
+                        schedule(vm.c, force = true)
+                        vm.notice.value = "Запрошена синхронизация"
+                    }
+            }
+            if (editProfile) EditProfile(vm, config[displayNameKey].orEmpty(), config[avatarKey]) { editProfile=false }
+            if (!connected) SignIn(vm)
+            else {
+                val stamp = states.find { it.key == "last" }?.status?.toLongOrNull()
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (pending > 0) "В очереди · $pending" else "Нет изменений в очереди",
+                            fontSize = 13.sp,
+                        )
+                        if (stamp != null)
+                            Text(
+                                java.text.DateFormat.getDateTimeInstance(3, 3)
+                                    .format(java.util.Date(stamp)),
+                                color = Ink,
+                                fontSize = 11.sp,
+                            )
+                    }
+                    if (syncing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                }
+                HorizontalDivider(color = Color(0xff282828))
+                ProfileRow(
+                    Icons.Outlined.Settings,
+                    "Настройки аккаунта",
+                    if (accountOpen) "Свернуть" else "Автозагрузка · качество",
+                    accountOpen,
+                ) {
+                    accountOpen = !accountOpen
+                }
+                if (accountOpen) {
+                    ProfileSwitch(
+                        "Удалять HTTPS-копию при снятии лайка",
+                        config[booleanPreferencesKey("removeUnliked")] == true,
+                    ) {
+                        vm.setting("removeUnliked", it)
+                    }
+                    Text(
+                        "Импортированные файлы и текущая очередь сохраняются.",
+                        color = Ink,
+                        fontSize = 12.sp,
+                    )
+                    ProfileSwitch(
+                        "Скачивать лайки автоматически",
+                        config[booleanPreferencesKey("autoDl")] ?: true,
+                    ) {
+                        vm.setting("autoDl", it)
+                    }
+                    Text("Качество загрузки", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    val quality = config[intPreferencesKey("dlq")] ?: 0
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        itemsIndexed(listOf("Лучшее", "320", "192", "128")) { index, label ->
+                            val value = listOf(0, 320, 192, 128)[index]
+                            FilterChip(
+                                quality == value,
+                                { vm.setting("dlq", value) },
+                                { Text(label) },
+                            )
+                        }
+                    }
+                    TextButton({ vm.userLists() }) { Text("Плейлисты Яндекса") }
+                    val names by vm.playlists.collectAsStateWithLifecycle()
+                    names.forEach { ref ->
+                        OutlinedButton({ vm.importList(ref) }) { Text("+  " + ref.title) }
+                    }
+                    OAuthSettings(vm, connected = true)
+                    TextButton({ logout = true }) {
+                        Icon(Icons.Outlined.Logout, null, tint = Red)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Выйти из аккаунта", color = Red)
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().pane(20).padding(horizontal=14.dp)) {
+            ProfileRow(Icons.Outlined.BarChart,"Статистика","Мои итоги и история",false,statsOpen)
+        }
+        UpdatePanel(vm)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            MetricCard(
+                Modifier.weight(1f),
+                Icons.Outlined.FavoriteBorder,
+                stats.first.toString(),
+                "Лайки",
+            )
+            MetricCard(
+                Modifier.weight(1f),
+                Icons.Outlined.DownloadDone,
+                stats.second.toString(),
+                "На устройстве",
+            )
+            MetricCard(
+                Modifier.weight(1f),
+                Icons.Outlined.Storage,
+                "%.0f".format(stats.third / 1048576.0),
+                "МБ музыки",
+            )
+        }
+        Box(Modifier.fillMaxWidth().pane(22, true).clickable(onClick = wave)) {
+            LibraryDots(Modifier.matchParentSize())
+            Row(
+                Modifier.padding(17.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(13.dp),
+            ) {
+                Box(
+                    Modifier.size(48.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(Color(0xff321416)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.GraphicEq,
+                        null,
+                        modifier = Modifier.size(29.dp),
+                        tint = Red,
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Моя волна", fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
+                    Text(
+                        "Настроить рекомендации · " + profiles.size + " проф.",
+                        color = Ink,
+                        fontSize = 12.sp,
+                    )
+                }
+                Icon(Icons.Outlined.ChevronRight, null, tint = Red)
+            }
+        }
+        Text("Настройки", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.fillMaxWidth().pane(20).padding(horizontal = 14.dp, vertical = 5.dp)) {
+            val active =
+                transfers.count {
+                    it.state != "Готово" && it.state != "Пауза" && !it.state.startsWith("Ошибка")
+                }
+            ProfileRow(
+                Icons.Outlined.Download,
+                "Загрузки",
+                if (active > 0) "$active в очереди" else "Файлы и обложки",
+                downloadsOpen,
+            ) {
+                downloadsOpen = !downloadsOpen
+            }
+            if (downloadsOpen) {
+                Downloads(vm, all, showHeading = false)
+                ProfileSwitch("Только Wi-Fi", config[booleanPreferencesKey("wifi")] ?: false) {
+                    vm.task {
+                        vm.setting("wifi", it).join()
+                        vm.repo.scheduleArt()
+                    }
+                }
+                ProfileSwitch(
+                    "Пауза загрузки обложек",
+                    config[booleanPreferencesKey("paused")] ?: false,
+                ) {
+                    vm.task {
+                        vm.setting("paused", it).join()
+                        vm.repo.scheduleArt()
+                    }
+                }
+                Text(
+                    "Обложки · " + (states.find { it.key == "art" }?.status ?: "нет загрузок"),
+                    color = Ink,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+            }
+            HorizontalDivider(color = Color(0xff282828))
+            ProfileRow(
+                Icons.Outlined.Equalizer,
+                "Звук и воспроизведение",
+                "Эквалайзер · таймер сна",
+                audioOpen,
+            ) {
+                audioOpen = !audioOpen
+            }
+            if (audioOpen) {
+                ProfileSwitch("Визуализация", config[booleanPreferencesKey("visual")] ?: true) {
+                    vm.setting("visual", it)
+                }
+                ProfileSwitch(
+                    "Нормализация по RMS",
+                    config[booleanPreferencesKey("norm")] ?: false,
+                ) {
+                    vm.setting("norm", it)
+                }
+                Text("Таймер сна · минуты", fontSize = 13.sp)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    itemsIndexed(listOf(0, 15, 30, 45, 60, 90)) { _, minutes ->
+                        FilterChip(
+                            timer == minutes,
+                            {
+                                timer = minutes
+                                Audio.engine?.timer(minutes)
+                                vm.notice.value =
+                                    if (minutes == 0) "Таймер отключён"
+                                    else "Пауза через $minutes мин"
+                            },
+                            { Text(if (minutes == 0) "Выкл" else "$minutes") },
+                        )
+                    }
+                }
+                Text("Эквалайзер", fontSize = 13.sp)
+                val presets = remember(audioOpen) { Audio.engine?.presets().orEmpty() }
+                if (presets.isEmpty())
+                    Text(
+                        "Нет доступных пресетов аудиосессии",
+                        color = Ink,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                else
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        itemsIndexed(listOf("Выкл") + presets) { index, name ->
+                            TextButton({
+                                vm.notice.value =
+                                    if (Audio.engine?.preset(index - 1) == true) name
+                                    else "Недоступно"
+                            }) {
+                                Text(name)
+                            }
+                        }
+                    }
+            }
+            HorizontalDivider(color = Color(0xff282828))
+            ProfileRow(
+                Icons.Outlined.Backup,
+                "Резервная копия",
+                "Медиатека и настройки",
+                backupOpen,
+            ) {
+                backupOpen = !backupOpen
+            }
+            if (backupOpen) {
+                Text(
+                    "Сохраните теги, отметки, плейлисты и профили в JSON. Восстановление заменяет совпадающие записи.",
+                    color = Ink,
+                    fontSize = 13.sp,
+                )
+                Row {
+                    TextButton({ backup.launch("XMP.json") }) { Text("Сохранить") }
+                    TextButton({ restore.launch(arrayOf("application/json")) }) {
+                        Text("Восстановить")
+                    }
+                }
+            }
+        }
+        Text(
+            "XMP.  ·  " + BuildConfig.VERSION_NAME,
+            color = Ink,
+            fontSize = 12.sp,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 18.dp),
+        )
+    }
+    if (logout)
+        AlertDialog(
+            onDismissRequest = { logout = false },
+            title = { Text("Выйти из аккаунта?") },
+            confirmButton = {
+                TextButton({
+                    logout = false
+                    vm.logout()
+                }) {
+                    Text("Выйти", color = Red)
+                }
+            },
+            dismissButton = { TextButton({ logout = false }) { Text("Отмена") } },
+        )
+}
+
+@Composable
+private fun ProfileTitle() {
+    val glyphs = remember {
+        listOf(
+                "11111/10001/10001/10001/10001/10001/10001",
+                "11110/10001/10001/11110/10000/10000/10000",
+                "01110/10001/10001/10001/10001/10001/01110",
+                "00100/01110/10101/10101/01110/00100/00100",
+                "10001/10011/10011/10101/11001/11001/10001",
+                "00111/01001/01001/01001/01001/10001/10001",
+                "10000/10000/10000/11110/10001/10001/11110",
+            )
+            .map { it.split('/') }
+    }
+    Canvas(
+        Modifier.height(32.dp).aspectRatio(41f / 7f).semantics { contentDescription = "Профиль" }
+    ) {
+        val pitch = size.height / 7f
+        glyphs.forEachIndexed { index, lines ->
+            lines.forEachIndexed { y, line ->
+                line.forEachIndexed { x, dot ->
+                    if (dot == '1')
+                        drawCircle(
+                            Color.White,
+                            pitch * .33f,
+                            Offset((index * 6 + x + .5f) * pitch, (y + .5f) * pitch),
+                        )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricCard(modifier: Modifier, icon: ImageVector, value: String, label: String) {
+    Column(modifier.pane(17).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, null, tint = Red, modifier = Modifier.size(19.dp))
+        Text(value, fontSize = 23.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(label, color = Ink, fontSize = 10.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ProfileRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    click: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = click).padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xff251b1c)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = Red, modifier = Modifier.size(21.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+            Text(subtitle, color = Ink, fontSize = 12.sp)
+        }
+        Icon(
+            if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            null,
+            tint = Ink,
+        )
+    }
+}
+
+@Composable
+private fun ProfileSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f).padding(end = 10.dp), fontSize = 13.sp)
+        Switch(
+            checked,
+            change,
+            colors =
+                SwitchDefaults.colors(checkedTrackColor = Ruby, checkedThumbColor = Color.White),
+        )
+    }
+}

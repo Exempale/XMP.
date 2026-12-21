@@ -1,0 +1,511 @@
+package io.exempale.xmp
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.exempale.provider.Performer
+import io.exempale.provider.Remote
+import io.exempale.provider.Album
+import kotlinx.coroutines.delay
+
+fun Remote.asSong() =
+    Song(
+        Track("yd-$id", title, artist, album, ms, cover, id, genre = genre, year = year),
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        0,
+        0,
+        null,
+        0,
+    )
+
+fun Track.asRemote() = Remote(requireNotNull(remote), title, artist, album, art, ms, genre, year)
+
+fun Model.toggleSong(s: Song) {
+    val t = s.track
+    when {
+        t.id.startsWith("yd-") && t.remote != null -> collectRemote(t.asRemote())
+        t.id.startsWith("device-") -> load(listOf(android.net.Uri.parse(s.path)), false, "♥")
+        else ->
+            task {
+                repo.like(t)
+                schedule(c)
+            }
+    }
+}
+
+@Composable
+private fun SearchLogo() {
+    val glyphs = remember {
+        listOf(
+                "11111/10001/10001/10001/10001/10001/10001",
+                "01110/10001/10001/10001/10001/10001/01110",
+                "10001/10011/10011/10101/11001/11001/10001",
+                "01110/10001/10000/10000/10000/10001/01110",
+                "10001/10010/10100/11000/10100/10010/10001",
+            )
+            .map { it.split('/') }
+    }
+    Canvas(Modifier.width(136.dp).height(33.dp)) {
+        val step = size.width / 29
+        glyphs.forEachIndexed { i, rows ->
+            rows.forEachIndexed { y, row ->
+                row.forEachIndexed { x, c ->
+                    if (c == '1')
+                        drawCircle(
+                            Color.White,
+                            step * .36f,
+                            androidx.compose.ui.geometry.Offset(
+                                (6 * i + x + .5f) * step,
+                                (y + .5f) * step,
+                            ),
+                        )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) -> Unit) {
+    var q by remember { mutableStateOf("") }
+    var tab by remember { mutableIntStateOf(0) }
+    val path = remember { mutableStateListOf<Performer>() }
+    var album by remember { mutableStateOf<Album?>(null) }
+    var section by remember { mutableStateOf("") }
+    var browse by remember { mutableStateOf("") }
+    val prefs = remember { vm.c.getSharedPreferences("search", 0) }
+    var recent by remember {
+        mutableStateOf(prefs.getString("recent", "").orEmpty().lines().filter { it.isNotBlank() })
+    }
+    val results by vm.results.collectAsStateWithLifecycle()
+    val loading by vm.searching.collectAsStateWithLifecycle()
+    val lists by vm.lists.collectAsStateWithLifecycle()
+    val links by vm.links.collectAsStateWithLifecycle()
+    val focus = LocalFocusManager.current
+    val term = q.trim()
+    val link = term.startsWith("https://", true)
+    val home = term.isBlank() && browse.isEmpty()
+    val authorized = vm.c.getSharedPreferences("private", 0).contains("auth")
+    fun save(items: List<String>) {
+        recent = items.take(10)
+        prefs.edit().putString("recent", recent.joinToString("\n")).apply()
+    }
+    fun commit() {
+        focus.clearFocus()
+        if (term.isNotBlank() && !link)
+            save(listOf(term) + recent.filterNot { it.equals(term, true) })
+    }
+    fun reset() {
+        q = ""
+        browse = ""
+        tab = 0
+        focus.clearFocus()
+    }
+    BackHandler(!home) { reset() }
+    LaunchedEffect(term) {
+        if (term.isNotEmpty() && !link && authorized) {
+            delay(300)
+            if (term != vm.query) vm.search(term)
+        }
+    }
+    LaunchedEffect(term, browse) {
+        if (term.isNotBlank() && !link && browse.isEmpty()) {
+            delay(1500)
+            save(listOf(term) + recent.filterNot { it.equals(term, true) })
+        }
+    }
+    val online = if (term.isNotEmpty() && term == vm.query) results else null
+    val hits =
+        remember(library, term, online, browse, links) {
+            if (home) return@remember emptyList<Song>()
+            val saved = library.filter { it.track.remote != null }.associateBy { it.track.remote }
+            val ids = links.filter { it.list == browse }.map { it.id }.toSet()
+            if (browse.isNotEmpty() && browse != "На телефоне") {
+                val indexed = library.associateBy { it.track.id }
+                return@remember ids.mapNotNull { indexed[it] }
+            }
+            val local =
+                library.filter {
+                    val t = it.track
+                    when {
+                        browse == "На телефоне" -> it.path != null
+                        browse.isNotEmpty() -> t.id in ids
+                        else ->
+                            listOf(t.title, t.artist, t.album).any { value ->
+                                value.contains(term, true)
+                            }
+                    }
+                }
+            val combined =
+                (local + online?.songs.orEmpty().map { saved[it.id] ?: it.asSong() }).distinctBy {
+                    it.track.remote ?: it.track.id
+                }
+            combined
+        }
+    val artists =
+        remember(hits, online) {
+            val remote = (online?.artists.orEmpty() + online?.songs.orEmpty().flatMap { it.performers })
+                .distinctBy { it.id ?: it.name.lowercase() }
+            val names = remote.map { it.name.lowercase() }.toSet()
+            remote + hits.filter { song -> online?.songs?.none { it.id == song.track.remote && it.performers.isNotEmpty() } != false }.map { it.track.artist }.distinctBy { it.lowercase() }
+                .filter { it.isNotBlank() && it.lowercase() !in names && it.contains(term,true) }
+                .map { Performer(null,it) }
+        }
+    val albums =
+        remember(hits, online) {
+            val remoteAlbums = online?.albums.orEmpty() + online?.songs.orEmpty().mapNotNull { song ->
+                song.albumId?.let { Album(it,song.album,song.artist,song.cover) }
+            }
+            val localAlbums = hits.map { it.track }.filter { t ->
+                t.album.isNotBlank() && remoteAlbums.none { it.title == t.album && it.artist == t.artist }
+            }.map { Album(null,it.album,it.artist,it.art) }
+            (remoteAlbums.distinctBy { it.id } + localAlbums.distinctBy { it.title to it.artist })
+                .filter { it.title.isNotBlank() }
+        }
+    val playlists = lists.filter { it.name.contains(term, true) }
+    val state = rememberLazyListState()
+    LaunchedEffect(term, browse, tab) { state.scrollToItem(0) }
+    fun choose(value: String) {
+        q = value
+        browse = ""
+        tab = 0
+        focus.clearFocus()
+    }
+    fun start(s: Song) {
+        commit()
+        when {
+            s.path != null -> vm.play(listOf(s),source="Поиск")
+            s.track.remote != null -> vm.playRemoteSong(s,"Поиск")
+            else -> more(s)
+        }
+    }
+    if (section.isNotEmpty() || album != null) {
+        DiscoveryScreen(vm,section,album,library,more) {
+            section = ""
+            album = null
+        }
+        return
+    }
+    if (path.isNotEmpty()) {
+        val current = path.last()
+        key(current) {
+            ArtistScreen(vm,current,library,more,{ album = it },{ path.add(it) }) {
+                path.removeLastOrNull()
+            }
+        }
+        return
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (home)
+            Box(Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
+                LibraryDots(Modifier.matchParentSize())
+                Column {
+                    Logo()
+                    Spacer(Modifier.height(15.dp))
+                    SearchLogo()
+                }
+            }
+        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!home) Btn(Icons.Outlined.ArrowBack, "Назад") { reset() }
+            Row(
+                Modifier.weight(1f).height(52.dp).pane(19).padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Search, null, Modifier.size(21.dp), Ink)
+                BasicTextField(
+                    q,
+                    {
+                        q = it
+                        browse = ""
+                    },
+                    Modifier.weight(1f).padding(horizontal = 9.dp),
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 15.sp),
+                    cursorBrush = SolidColor(Red),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { commit() }),
+                    decorationBox = { inner ->
+                        if (q.isEmpty())
+                            Text(
+                                browse.ifEmpty { "Трек, артист, альбом или ссылка" },
+                                color = Ink,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                            )
+                        inner()
+                    },
+                )
+                if (!home) Btn(Icons.Outlined.Close, "Очистить") { reset() }
+                else
+                    Btn(Icons.Outlined.DocumentScanner, "Найти на телефоне") {
+                        scan()
+                        browse = "На телефоне"
+                    }
+            }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            itemsIndexed(
+                listOf(if (home) "Везде" else "Все", "Треки", "Артисты", "Альбомы", "Плейлисты")
+            ) { i, label ->
+                val count = listOf(0, hits.size, artists.size, albums.size, playlists.size)[i]
+                Box(
+                    Modifier.clip(RoundedCornerShape(15.dp))
+                        .background(if (tab == i) Ruby else Panel)
+                        .clickable { tab = i }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        if (!home && i > 0) "$label  $count" else label,
+                        fontSize = 13.sp,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+        if (loading && !home) LinearProgressIndicator(Modifier.fillMaxWidth())
+        LazyColumn(
+            Modifier.weight(1f),
+            state = state,
+            contentPadding = PaddingValues(bottom = 20.dp),
+        ) {
+            if (home && tab == 0) {
+                if (recent.isNotEmpty()) {
+                    item { Section("Недавние запросы", "Очистить") { save(emptyList()) } }
+                    items(recent) { value ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { choose(value) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.History, null, tint = Ink)
+                            Text(value, Modifier.weight(1f).padding(start = 12.dp), maxLines = 1)
+                            Btn(Icons.Outlined.Close, "Удалить", Ink) { save(recent - value) }
+                        }
+                    }
+                }
+                item { Section("Актуальное") }
+                items(2) { row ->
+                    Row(
+                        Modifier.padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        repeat(2) { col ->
+                            val i = row * 2 + col
+                            val label = listOf("Популярное", "Новинки", "Жанры", "Настроения")[i]
+                            Box(
+                                Modifier.weight(1f).height(83.dp).pane(18, i == 0).clickable {
+                                    section = label
+                                }
+                            ) {
+                                if (i == 0) LibraryDots(Modifier.matchParentSize())
+                                Column(Modifier.padding(13.dp)) {
+                                    Icon(
+                                        listOf(
+                                            Icons.Outlined.LocalFireDepartment,
+                                            Icons.Outlined.AutoAwesome,
+                                            Icons.Outlined.GridView,
+                                            Icons.Outlined.GraphicEq,
+                                        )[i],
+                                        null,
+                                        tint = if (i == 0) Red else Ink,
+                                    )
+                                    Text(label, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (link) {
+                item {
+                    Row {
+                        Button({ vm.stream(term) }) { Text("Слушать") }
+                        TextButton({ vm.addUrl(term, "") }) { Text("Скачать") }
+                    }
+                }
+            } else {
+                if (tab == 0 && term.isNotBlank() && hits.isNotEmpty()) {
+                    val best =
+                        hits.firstOrNull { it.track.artist.equals(term, true) } ?: hits.first()
+                    val match = artists.firstOrNull { it.name.equals(term,true) }
+                        ?: artists.firstOrNull { it.name.equals(best.track.artist,true) && it.name.contains(term,true) }
+                    val artist = match != null
+                    item {
+                        Section("Лучший результат")
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .pane(18)
+                                .clickable {
+                                    if (artist) {
+                                        commit()
+                                        path.add(requireNotNull(match))
+                                    } else start(best)
+                                }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (match != null) ArtistPhoto(match,56) else Art(best.track, Modifier.size(56.dp).clip(RoundedCornerShape(11.dp)))
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(
+                                    match?.name ?: best.track.title,
+                                    maxLines = 1,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    if (artist) "Артист" else best.track.artist,
+                                    color = Ink,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            Icon(Icons.Outlined.ChevronRight, null, tint = Ink)
+                        }
+                    }
+                }
+                if (tab in 0..1 && hits.isNotEmpty()) {
+                    item {
+                        Section("Треки", if (tab == 0 && hits.size > 4) "Показать все" else "") {
+                            tab = 1
+                        }
+                    }
+                    items(if (tab == 0 && term.isNotBlank()) hits.take(4) else hits) { song ->
+                        val t = song.track
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { start(song) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Art(t, Modifier.size(49.dp).clip(RoundedCornerShape(11.dp)))
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(
+                                    t.title,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                val credits = online?.songs?.firstOrNull { it.id == t.remote }
+                                    ?.performers.orEmpty().ifEmpty {
+                                        listOfNotNull(artists.firstOrNull { it.name.equals(t.artist,true) }
+                                            ?: t.artist.takeIf { it.isNotBlank() }?.let { Performer(null,it) })
+                                    }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState())) {
+                                        credits.forEachIndexed { index, credit ->
+                                            if (index > 0) Text(", ",color = Ink,fontSize = 13.sp)
+                                            Text(credit.name, Modifier.clickable {
+                                                commit()
+                                                path.add(credit)
+                                            },color = Ink,fontSize = 13.sp,maxLines = 1)
+                                        }
+                                    }
+                                    if (t.ms > 0) Text(" · "+clock(t.ms),color = Ink,fontSize = 13.sp)
+                                }
+                            }
+                            HeartButton(t.liked) { vm.toggleSong(song) }
+                            Btn(Icons.Outlined.MoreVert, "Действия") {
+                                commit()
+                                more(song)
+                            }
+                        }
+                    }
+                    if (tab == 1 && online != null && online.songs.isNotEmpty())
+                        item {
+                            TextButton({ vm.search(term, true) }, enabled = !loading) {
+                                Text("Загрузить ещё")
+                            }
+                        }
+                }
+                if ((tab == 2 || tab == 0) && artists.isNotEmpty()) {
+                    item { Section("Артисты", if (tab == 0 && artists.size > 3) "Показать все" else "") { tab = 2 } }
+                    items(if(tab == 0) artists.take(3) else artists) { artist ->
+                        ArtistRow(artist) { commit(); path.add(artist) }
+                    }
+                    if(tab == 2 && online?.artists?.isNotEmpty() == true) item {
+                        TextButton({ vm.search(term,true) },enabled = !loading) { Text("Загрузить ещё") }
+                    }
+                }
+                if ((tab == 0 || tab == 3) && albums.isNotEmpty())
+                    item {
+                        Section("Альбомы", if (tab == 0) "Показать все" else "") { tab = 3 }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(albums) { entry ->
+                                Column(
+                                    Modifier.width(125.dp).clickable {
+                                        commit()
+                                        album = entry
+                                    }
+                                ) {
+                                    Art(
+                                        Track(entry.id.orEmpty(), entry.title, entry.artist, art = entry.cover),
+                                        Modifier.size(125.dp).clip(RoundedCornerShape(15.dp)),
+                                    )
+                                    Text(entry.title, maxLines = 2, fontSize = 13.sp, overflow = TextOverflow.Ellipsis)
+                                    Text(entry.artist, maxLines = 1, fontSize = 12.sp, color = Ink, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                if (tab == 3 && online?.albums?.isNotEmpty() == true) item {
+                    TextButton({ vm.search(term,true) },enabled = !loading) { Text("Загрузить ещё") }
+                }
+                if (tab == 4 || (tab == 0 && term.isNotEmpty()))
+                    items(playlists) { list ->
+                        TextButton({
+                            commit()
+                            q = ""
+                            browse = list.name
+                            tab = 1
+                        }) {
+                            Text(list.name)
+                        }
+                    }
+                if (
+                    !loading &&
+                        listOf(
+                            hits.size + playlists.size + albums.size + artists.size,
+                            hits.size,
+                            artists.size,
+                            albums.size,
+                            playlists.size,
+                        )[tab] == 0
+                )
+                    item {
+                        Text("Ничего не найдено", Modifier.padding(vertical = 24.dp), color = Ink)
+                    }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Section(title: String, action: String = "", click: () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 15.dp, bottom = 6.dp).heightIn(min = 38.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        if (action.isNotEmpty()) TextButton(click) { Text(action, color = Red, fontSize = 13.sp) }
+    }
+}
