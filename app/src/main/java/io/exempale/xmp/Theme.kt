@@ -11,7 +11,12 @@ class Xmp : android.app.Application() {
     override fun onCreate() {
         super.onCreate()
         startSnapshots(repo)
-        if (getSharedPreferences("private", 0).contains("telegram-session")) scheduleTelegram(this)
+        val legacy = getSharedPreferences("telegram_bridge", 0)
+        if (!legacy.getBoolean("deliveryRemoved", false)) {
+            androidx.work.WorkManager.getInstance(this).cancelUniqueWork("telegram-delivery")
+            Vault(this, "telegram-session").clear()
+            legacy.edit().clear().putBoolean("deliveryRemoved", true).apply()
+        }
         // Previous releases could store a token supplied at build time. Its origin was not
         // recorded.
         // Require an explicit login once after the upgrade, preserving the account's library and

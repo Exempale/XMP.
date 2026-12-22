@@ -171,7 +171,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     val updater = ReleaseUpdater(repo.context,viewModelScope)
-    val telegram = TelegramBridge(repo)
+    val telegram = TelegramLogin(repo.context)
     val c = repo.context
     val dao = repo.dao
 

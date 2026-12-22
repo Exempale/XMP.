@@ -321,12 +321,11 @@ class Repository @Inject constructor(@ApplicationContext val context: Context) {
         uris: List<Uri>,
         tree: Boolean,
         list: String,
-        sourceMarker: String? = null,
         report: (String) -> Unit,
     ): Int {
         transfersLock.lock()
         try {
-            return ingest(uris, tree, list, sourceMarker, report)
+            return ingest(uris, tree, list, report)
         } finally {
             transfersLock.unlock()
         }
@@ -336,7 +335,6 @@ class Repository @Inject constructor(@ApplicationContext val context: Context) {
         uris: List<Uri>,
         tree: Boolean,
         list: String,
-        sourceMarker: String?,
         report: (String) -> Unit,
     ) =
         withContext(Dispatchers.IO) {
@@ -366,8 +364,8 @@ class Repository @Inject constructor(@ApplicationContext val context: Context) {
                         java.math.BigInteger(1, digest.digest()).toString(16).padStart(64, '0')
                     val old = dao.duplicate(hash)
                     if (old != null) {
-                        if (sourceMarker != null || doc.uri.scheme != "file")
-                            dao.pref(UserPreference("source:${old.id}", sourceMarker ?: "SAF"))
+                        if (doc.uri.scheme != "file")
+                            dao.pref(UserPreference("source:${old.id}", "SAF"))
                         add(list, old.id)
                         dup++
                         return
@@ -413,7 +411,7 @@ class Repository @Inject constructor(@ApplicationContext val context: Context) {
                             dao.pref(
                                 UserPreference(
                                     "source:$id",
-                                    sourceMarker ?: if (doc.uri.scheme == "file") hash else "SAF",
+                                    if (doc.uri.scheme == "file") hash else "SAF",
                                 )
                             )
                             add(list, id)
