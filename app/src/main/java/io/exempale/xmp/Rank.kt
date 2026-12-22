@@ -236,3 +236,18 @@ suspend fun recommendationRows(api: io.exempale.provider.MusicProvider, library:
             anchors.map { anchor -> async { runCatching { api.similar(requireNotNull(anchor.track.remote)) }.getOrDefault(emptyList()) } }
         diverseArtists(requests.awaitAll().flatten().distinctBy { it.id }, { it.artist })
     }
+
+
+// A credited performer ID is authoritative. With incomplete metadata, require an exact name.
+internal fun belongsToArtist(
+    track: io.exempale.provider.Remote,
+    artist: io.exempale.provider.Performer,
+): Boolean {
+    if (track.performers.isNotEmpty()) {
+        return track.performers.any { performer ->
+            if (artist.id != null && performer.id != null) performer.id == artist.id
+            else performer.name.trim().equals(artist.name.trim(), ignoreCase = true)
+        }
+    }
+    return track.artist.trim().equals(artist.name.trim(), ignoreCase = true)
+}

@@ -61,6 +61,8 @@ interface MusicProvider {
     suspend fun search(text: String, page: Int = 0): Results
 
     suspend fun artist(id: String): ArtistPage
+    suspend fun artistTracks(id: String, page: Int = 0): List<Remote> =
+        if (page == 0) artist(id).tracks else emptyList()
     suspend fun album(id: String): List<Remote>
     suspend fun chart(): List<Remote>
     suspend fun releases(): List<String>
@@ -296,6 +298,12 @@ class Yandex internal constructor(token: String, testing: OkHttpClient?) : Music
             .mapNotNull(::parseAlbum).distinctBy { it.id }
         return ArtistPage(artist, tracks, albums,
             data.array("similarArtists").mapNotNull(::parsePerformer).filter { it.id != id })
+    }
+
+    override suspend fun artistTracks(id: String, page: Int): List<Remote> {
+        require(id.isNotEmpty() && id.all(Char::isDigit) && page >= 0)
+        return read("artists/$id/tracks", mapOf("page" to page.toString(), "page-size" to "50"))
+            .array("tracks").mapNotNull(::parse)
     }
 
     override suspend fun album(id: String): List<Remote> {

@@ -90,6 +90,16 @@ class Contracts {
     }
 
     @Test
+    fun artistCatalogueUsesPageAndPreservesCredits() = runBlocking {
+        val provider = api("""{"tracks":[{"id":"4","title":"Hit","artists":[{"id":17,"name":"A"},{"id":2,"name":"B"}]}]}""")
+        val track = provider.artistTracks("17", 2).single()
+        assertEquals(listOf("17", "2"), track.performers.map { it.id })
+        assertTrue(requests.last().url.encodedPath.endsWith("/artists/17/tracks"))
+        assertEquals("2", requests.last().url.queryParameter("page"))
+        assertEquals("50", requests.last().url.queryParameter("page-size"))
+    }
+
+    @Test
     fun accountAndLibrary() = runBlocking {
         val a =
             api(

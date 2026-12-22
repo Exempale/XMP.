@@ -282,6 +282,10 @@ class Playback : MediaLibraryService(), Player.Listener {
         }
 
     private var waveArtist: io.exempale.provider.Performer? = null
+    private var artistCatalog = emptyList<io.exempale.provider.Remote>()
+    private var artistPage = 0
+    private var artistCatalogEnded = false
+    private var verifiedArtistLocalIds = emptySet<String>()
 
     private suspend fun artistBatch(
         artist: io.exempale.provider.Performer,
@@ -292,45 +296,55 @@ class Playback : MediaLibraryService(), Player.Listener {
     ): List<MediaItem> {
         val api = repo.provider()
         val artistId = requireNotNull(artist.id)
-        val rows =
-            try {
-                api.station("artist:$artistId")
-            } catch (e: Exception) {
-                currentCoroutineContext().ensureActive()
-                emptyList()
-            }
-        val candidates =
-            rows
-                .filterNot { "yd-" + it.id in excluded }
-                .ifEmpty {
-                    val top = api.artist(artistId).tracks
-                    val seed = top.randomOrNull() ?: return emptyList()
-                    val related =
-                        try {
-                            api.similar(seed.id)
-                        } catch (e: Exception) {
-                            currentCoroutineContext().ensureActive()
-                            emptyList()
-                        }
-                    top + related
-                }
+        val ticket = waveTicket
         val pool = songs
         val local = pool.filter { it.path != null }.associateBy { it.track.remote }
-        val chosen =
-            withContext(Dispatchers.Default) {
-                diverseArtists(discovery(candidates, pool, profile, played), { it.artist })
+        suspend fun available(): List<io.exempale.provider.Remote> {
+            val catalog = artistCatalog
+            return withContext(Dispatchers.Default) {
+                discovery(catalog, pool, profile, played)
                     .filter { "yd-" + it.id !in excluded && local[it.id]?.track?.id !in excluded }
-                    .take(limit)
             }
-        val streams =
-            streamItems(repo, chosen.filter { local[it.id] == null }).associateBy { it.mediaId }
+        }
+
+        var chosen = available()
+        // Read more of the selected artist's catalogue when the queue needs tracks.
+        // Never use recommendations or a similar-artist station as a fallback.
+        repeat(4) {
+            if (chosen.size < limit && !artistCatalogEnded) {
+                val rows = try {
+                    api.artistTracks(artistId, artistPage)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (artistPage != 0) throw e
+                    emptyList()
+                }.let { page ->
+                    if (artistPage == 0 && page.isEmpty()) api.artist(artistId).tracks else page
+                }
+                currentCoroutineContext().ensureActive()
+                if (ticket != waveTicket) return emptyList()
+                val filtered = rows.filter { belongsToArtist(it, artist) }
+                val merged = (artistCatalog + filtered).distinctBy { it.id }
+                if (rows.isEmpty() || (artistPage > 0 && merged.size == artistCatalog.size))
+                    artistCatalogEnded = true
+                artistCatalog = merged
+                artistPage++
+                chosen = available()
+            }
+        }
+        chosen = chosen.take(limit)
+        val streams = streamItems(repo, chosen.filter { local[it.id] == null })
+        currentCoroutineContext().ensureActive()
+        if (ticket != waveTicket) return emptyList()
+        val localItems = chosen.mapNotNull { local[it.id]?.item() }
+        verifiedArtistLocalIds = verifiedArtistLocalIds + localItems.map { it.mediaId }
         return waveQueue(
-                chosen.mapNotNull { local[it.id]?.item() },
-                streams.values.toList(),
-                profile,
-                knownWaveIds(pool, chosen, played),
-            )
-            .take(limit)
+            localItems,
+            streams,
+            profile,
+            knownWaveIds(pool, chosen, played),
+        ).take(limit)
     }
 
     private suspend fun yandexBatch(limit: Int, excluded: Set<String>): List<MediaItem> {
@@ -520,8 +534,10 @@ class Playback : MediaLibraryService(), Player.Listener {
         val previous = player.currentMediaItem?.mediaId
         if (profile.onlyNew || profile.values[7] == 0) player.repeatMode = Player.REPEAT_MODE_OFF
         val direct = kind == YANDEX_WAVE
-        val strict = direct || profile.onlyNew || !profile.downloaded || profile.values[7] == 0
+        val artistOnly = kind == -1
+        val strict = direct || artistOnly || profile.onlyNew || !profile.downloaded || profile.values[7] == 0
         if (strict) player.pause()
+        if (artistOnly && blendDeck != null) stopBlend()
         if (direct) {
             player.shuffleModeEnabled = false
             player.repeatMode = Player.REPEAT_MODE_OFF
@@ -541,12 +557,13 @@ class Playback : MediaLibraryService(), Player.Listener {
                     }
                 val initial =
                     cached.ifEmpty {
-                        batch(profile, kind, 3, if (direct) emptySet() else setOfNotNull(current))
+                        batch(profile, kind, 3, if (direct || artistOnly) emptySet() else setOfNotNull(current))
                             .filter { direct || acceptsQueued(it, profile, history) }
                     }
                 if (ticket != waveTicket) return@launch
                 if (initial.isEmpty()) {
-                    if (!direct) Audio.error.value = "Нет треков, подходящих настройкам волны"
+                    if (artistOnly) Audio.error.value = "Нет доступных треков выбранного исполнителя"
+                    else if (!direct) Audio.error.value = "Нет треков, подходящих настройкам волны"
                     else if (Audio.error.value.isBlank())
                         Audio.error.value = "Яндекс Музыка не вернула доступных треков"
                     configureWave(null, 0)
@@ -559,6 +576,14 @@ class Playback : MediaLibraryService(), Player.Listener {
                 refreshCandidates(force = true)
             }
         startJob?.invokeOnCompletion { scope.launch { updateWidgets() } }
+    }
+
+    fun resumeArtistWave(): Boolean {
+        val artist = waveArtist ?: return false
+        val profile = activeProfile ?: return false
+        if (!wave || mix != -1) return false
+        startWave(profile, -1, artist)
+        return true
     }
 
     fun refreshCandidates(force: Boolean = false) {
@@ -618,6 +643,10 @@ class Playback : MediaLibraryService(), Player.Listener {
         yandexCursor = null
         anchors = emptyList()
         waveArtist = null
+        artistCatalog = emptyList()
+        artistPage = 0
+        artistCatalogEnded = false
+        verifiedArtistLocalIds = emptySet()
         wave = profile != null
         suggestions = emptySet()
     }
@@ -1036,11 +1065,15 @@ class Playback : MediaLibraryService(), Player.Listener {
                             prefs.getString("profile", null)?.let {
                                 kotlinx.serialization.json.Json.decodeFromString<Profile>(it)
                             }
+                    verifiedArtistLocalIds = if (wave && mix == -1 && waveArtist != null)
+                        prefs.getStringSet("verifiedArtistLocalIds", emptySet()).orEmpty().toSet()
+                    else emptySet()
                     val lookup =
                         songs
                             .filter { song ->
                                 val profile = activeProfile
                                 song.path != null &&
+                                    (!wave || mix != -1 || song.track.id in verifiedArtistLocalIds) &&
                                     (!wave ||
                                         profile == null ||
                                         (profile.downloaded &&
@@ -1213,7 +1246,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                                             }
                                             .getOrNull()
                                     } ?: Profile()
-                                startWave(selected, 0)
+                                if (!resumeArtistWave()) startWave(selected, 0)
                             } else {
                                 if (player.playbackState == Player.STATE_ENDED)
                                     player.seekToDefaultPosition(0)
@@ -1422,6 +1455,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             .putInt("mix", mix)
             .putString("waveArtistId", waveArtist?.id)
             .putString("waveArtistName", waveArtist?.name)
+            .putStringSet("verifiedArtistLocalIds", verifiedArtistLocalIds)
             .putString(
                 "profile",
                 activeProfile?.let {

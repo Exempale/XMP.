@@ -280,7 +280,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             p.isPlaying ||
                 p.playWhenReady &&
                     p.playbackState == androidx.media3.common.Player.STATE_BUFFERING -> p.pause()
-            p.mediaItemCount == 0 -> wave(0)
+            p.mediaItemCount == 0 -> if (Audio.engine?.resumeArtistWave() != true) wave(0)
             p.currentMediaItem?.mediaId == LIVE_ID -> radioPlay(null)
             else -> {
                 if (p.playbackState == androidx.media3.common.Player.STATE_ENDED)

@@ -10,6 +10,18 @@ class WaveChecks {
     val r = Remote("34", "One", "Artist", "", null, 50000, null, null)
 
     @Test
+    fun artistWaveRequiresSelectedPerformer() {
+        val selected = io.exempale.provider.Performer("10", "Artist")
+        val unrelated = io.exempale.provider.Performer("20", "Other")
+        assertTrue(belongsToArtist(r.copy(performers = listOf(selected)), selected))
+        assertTrue(belongsToArtist(r.copy(artist = "Artist, Other", performers = listOf(selected, unrelated)), selected))
+        assertFalse(belongsToArtist(r.copy(artist = "Artist", performers = listOf(unrelated.copy(name = "Artist"))), selected))
+        assertFalse(belongsToArtist(r.copy(artist = "Other", performers = listOf(unrelated)), selected))
+        assertFalse(belongsToArtist(r.copy(artist = "Artist Two"), selected))
+        assertTrue(belongsToArtist(r, selected))
+    }
+
+    @Test
     fun savedTracksSearch() {
         val song = s.copy(track = t.copy(title = "Огонёк", album = "Ночь"))
         val rows = listOf(s, song)
