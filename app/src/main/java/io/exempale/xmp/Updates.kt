@@ -66,15 +66,32 @@ data class UpdateState(
 private class UpdateFailure(val text: String) : Exception()
 
 class ReleaseUpdater(private val context: Context, private val scope: CoroutineScope) {
-    val state = MutableStateFlow(UpdateState())
-    private var lastAutomaticCheck: Long? = null
+    private val cache = context.getSharedPreferences("release_cache", 0)
+    val state = MutableStateFlow(cachedRelease() ?: UpdateState())
+
+    private fun releaseLink(tag: String) =
+        "https://github.com/Exempale/XMP./releases/download/$tag/XMP-${tag.removePrefix("v")}.apk"
+
+    private fun cachedRelease(): UpdateState? {
+        val tag = cache.getString("tag", null) ?: return null
+        if (!tag.matches(Regex("v[0-9]+(?:\\.[0-9]+)+"))) return null
+        if (!newerTag(tag, BuildConfig.VERSION_NAME)) return UpdateState("Установлена актуальная версия")
+        return UpdateState("Доступна версия $tag", Release(
+            tag, cache.getString("notes", "").orEmpty(), releaseLink(tag), cache.getLong("bytes", 0L)
+        ))
+    }
+
+    private fun recentlyChecked(interval: Long): Boolean {
+        val now = System.currentTimeMillis()
+        val previous = cache.getLong("lastAttempt", 0L)
+        return now >= previous && now - previous < interval
+    }
+
+    private fun retryPending() = System.currentTimeMillis() < cache.getLong("retryAfter", 0L)
 
     fun checkAutomatically() {
         val current = state.value
-        if (current.busy || current.file != null) return
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (lastAutomaticCheck?.let { now - it < 30 * 60 * 1000L } == true) return
-        lastAutomaticCheck = now
+        if (current.busy || current.file != null || retryPending() || recentlyChecked(30 * 60 * 1000L)) return
         runUpdate()
     }
 
@@ -85,36 +102,59 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
             setRequestProperty("User-Agent", "XMP-Android/" + BuildConfig.VERSION_NAME)
         }
 
+    private fun defer(request: HttpsURLConnection): Nothing {
+        val seconds = request.getHeaderField("Retry-After")?.toLongOrNull() ?: 3600L
+        cache.edit().putLong("retryAfter", System.currentTimeMillis() + seconds.coerceIn(60, 86400) * 1000).apply()
+        throw UpdateFailure("Повторная проверка обновлений позже")
+    }
+
     private fun latest(): UpdateState {
-        val request = connection("https://api.github.com/repos/Exempale/XMP./releases/latest")
-        val data =
-            try {
-                when (request.responseCode) {
-                    404 -> return UpdateState("Пока нет опубликованных релизов")
-                    403,
-                    429 -> throw UpdateFailure("GitHub ограничил запросы. Попробуй позже.")
-                    200 -> JSONObject(request.inputStream.bufferedReader().use { it.readText() })
-                    else -> throw IOException()
+        // The public releases redirect gives the current tag without the REST API quota.
+        val request = connection("https://github.com/Exempale/XMP./releases/latest")
+        request.instanceFollowRedirects = false
+        val tag = try {
+            when (request.responseCode) {
+                301, 302, 307, 308 -> {
+                    val location = request.getHeaderField("Location") ?: throw IOException()
+                    val prefix = "https://github.com/Exempale/XMP./releases/tag/"
+                    location.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)
+                        ?.takeIf { it.matches(Regex("v[0-9]+(?:\\.[0-9]+)+")) } ?: throw IOException()
                 }
-            } finally {
-                request.disconnect()
+                404 -> return UpdateState("Пока нет опубликованных релизов")
+                403, 429 -> defer(request)
+                else -> throw IOException()
             }
-        val tag = data.getString("tag_name")
-        if (!newerTag(tag, BuildConfig.VERSION_NAME))
+        } finally {
+            request.disconnect()
+        }
+
+        if (!newerTag(tag, BuildConfig.VERSION_NAME)) {
+            cache.edit().putString("tag", tag).remove("notes").remove("bytes").apply()
             return UpdateState("Установлена актуальная версия")
-        val assets = data.getJSONArray("assets")
-        val asset =
-            (0 until assets.length())
-                .map { assets.getJSONObject(it) }
-                .filter { it.getString("name").endsWith(".apk", true) }
-                .sortedByDescending { it.getString("name").contains("universal", true) }
-                .firstOrNull() ?: throw UpdateFailure("В релизе $tag пока нет APK")
-        val link = asset.getString("browser_download_url")
-        if (!link.startsWith("https://github.com/Exempale/XMP./releases/download/", true))
-            throw UpdateFailure("Не удалось подтвердить адрес APK")
-        val release =
-            Release(tag, data.optString("body").trim().take(500), link, asset.getLong("size"))
-        return UpdateState("Доступна версия $tag", release)
+        }
+
+        val existing = cachedRelease()?.release
+        if (existing?.tag == tag && existing.bytes > 0) return UpdateState("Доступна версия $tag", existing)
+
+        // Releases may include a small metadata asset. Older releases still work via their APK URL.
+        var notes = ""
+        var bytes = 0L
+        val metadata = connection("https://github.com/Exempale/XMP./releases/download/$tag/update.json")
+        try {
+            if (metadata.responseCode == 200) {
+                val data = JSONObject(metadata.inputStream.bufferedReader().use { it.readText().take(16384) })
+                if (data.optString("tag") == tag) {
+                    notes = data.optString("notes").trim().take(500)
+                    bytes = data.optLong("bytes").coerceAtLeast(0)
+                }
+            }
+        } catch (_: Exception) {
+            // The public tag and signed APK remain sufficient for updating.
+        } finally {
+            metadata.disconnect()
+        }
+        cache.edit().putString("tag", tag).putString("notes", notes).putLong("bytes", bytes).apply()
+        return UpdateState("Доступна версия $tag", Release(tag, notes, releaseLink(tag), bytes))
     }
 
     @Suppress("DEPRECATION")
@@ -139,7 +179,8 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
         val apk = File(dir, "XMP.apk")
         val request = connection(release.link)
         try {
-            if (request.responseCode != 200 || release.bytes <= 0) throw IOException()
+            if (request.responseCode != 200) throw IOException()
+            val expected = release.bytes.takeIf { it > 0 } ?: request.contentLengthLong
             request.inputStream.use { input ->
                 part.outputStream().use { output ->
                     val buffer = ByteArray(65536)
@@ -150,16 +191,17 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
                         val size = input.read(buffer)
                         if (size < 0) break
                         total += size
-                        if (total > release.bytes) throw IOException()
+                        if (expected > 0 && total > expected) throw IOException()
                         output.write(buffer, 0, size)
-                        val current = (total * 100 / release.bytes).toInt()
-                        if (current != percent) {
-                            percent = current
-                            state.value =
-                                UpdateState("Загрузка · $percent%", release, true, percent / 100f)
+                        if (expected > 0) {
+                            val current = (total * 100 / expected).toInt()
+                            if (current != percent) {
+                                percent = current
+                                state.value = UpdateState("Загрузка · $percent%", release, true, percent / 100f)
+                            }
                         }
                     }
-                    if (total != release.bytes) throw IOException()
+                    if (total <= 0 || expected > 0 && total != expected) throw IOException()
                 }
             }
             state.value = UpdateState("Проверяем подпись…", release, true)
@@ -174,6 +216,13 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
 
     fun runUpdate(release: Release? = null) {
         if (state.value.busy) return
+        if (release == null) {
+            if (retryPending() || recentlyChecked(60_000L)) {
+                state.value = cachedRelease() ?: UpdateState("Повторная проверка обновлений позже")
+                return
+            }
+            cache.edit().putLong("lastAttempt", System.currentTimeMillis()).apply()
+        }
         state.value =
             UpdateState(if (release == null) "Проверяем релизы…" else "Загрузка…", release, true)
         scope.launch(Dispatchers.IO) {
@@ -183,9 +232,10 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: UpdateFailure) {
-                    UpdateState(e.text, release)
+                    if (release == null) cachedRelease() ?: UpdateState(e.text) else UpdateState(e.text, release)
                 } catch (e: IOException) {
-                    UpdateState("Ошибка соединения или записи. Повтори попытку.", release)
+                    if (release == null) cachedRelease() ?: UpdateState("Проверка обновлений временно недоступна")
+                    else UpdateState("Ошибка соединения или записи. Повтори попытку.", release)
                 } catch (e: Exception) {
                     UpdateState("Не удалось обработать релиз", release)
                 }
@@ -311,8 +361,8 @@ fun UpdatePanel(vm: Model) {
                     when {
                         status.file != null -> "Установить обновление"
                         status.release != null ->
-                            "Скачать · %.1f МБ"
-                                .format(requireNotNull(status.release).bytes / 1048576.0)
+                            if (status.release!!.bytes > 0) "Скачать · %.1f МБ".format(status.release!!.bytes / 1048576.0)
+                            else "Скачать обновление"
                         else -> "Проверить обновления"
                     }
                 )

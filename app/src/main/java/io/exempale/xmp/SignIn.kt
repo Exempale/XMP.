@@ -173,7 +173,7 @@ fun Onboard(vm: Model, skip: () -> Unit, profile: () -> Unit) {
                     Spacer(Modifier.height(12.dp))
                     Text(auth, color = Ink, fontSize = 13.sp, textAlign = TextAlign.Center)
                 }
-                TextButton(profile, enabled = !auth.endsWith("…")) { Text("Войти через Telegram") }
+                TelegramLoginButton(vm, configure = profile)
                 TextButton(profile, enabled = !auth.endsWith("…")) {
                     Text("Другой способ подключения")
                 }

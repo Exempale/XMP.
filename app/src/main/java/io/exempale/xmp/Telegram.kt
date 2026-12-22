@@ -162,8 +162,8 @@ class TelegramBridge(private val repo: Repository) {
     val state = MutableStateFlow(readState())
 
     private fun readState() = TelegramState(
-        url = prefs.getString("url", "").orEmpty(),
-        pin = prefs.getString("pin", "").orEmpty(),
+        url = prefs.getString("url", BuildConfig.TELEGRAM_URL).orEmpty(),
+        pin = prefs.getString("pin", BuildConfig.TELEGRAM_PIN).orEmpty(),
         botUrl = prefs.getString("botUrl", null),
         name = prefs.getString("name", null),
     )
@@ -300,9 +300,42 @@ fun TelegramForeground(vm: Model) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 val success = vm.telegram.sync()
-                delay(if (success) 8000 else 60000)
+                delay(if (!success) 60000 else if (vm.telegram.state.value.botUrl != null) 2000 else 8000)
             }
         }
+    }
+}
+
+@Composable
+fun TelegramLoginButton(vm: Model, showStatus: Boolean = true, configure: (() -> Unit)? = null) {
+    val state by vm.telegram.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    Button(
+        onClick = {
+            if (state.url.isBlank()) {
+                configure?.invoke()
+            } else scope.launch {
+                val link = state.botUrl ?: vm.telegram.pair(state.url, state.pin)
+                link?.let {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
+                        .onFailure { vm.notice.value = "Не удалось открыть Telegram" }
+                }
+            }
+        },
+        enabled = !state.busy,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Outlined.Send, null, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(if (state.botUrl != null) "Открыть Telegram" else "Войти через Telegram")
+    }
+    if (showStatus) {
+        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Red)
+        if (state.botUrl != null && state.name == null)
+            Text("Нажми Start в боте и вернись в XMP", color = Ink, fontSize = 12.sp)
+        else if (state.message.isNotBlank() && state.name == null)
+            Text(state.message, color = Ink, fontSize = 12.sp)
     }
 }
 
@@ -313,6 +346,7 @@ fun TelegramPanel(vm: Model) {
     val scope = rememberCoroutineScope()
     var url by rememberSaveable { mutableStateOf(state.url) }
     var pin by rememberSaveable { mutableStateOf(state.pin) }
+    var configure by rememberSaveable { mutableStateOf(state.url.isBlank()) }
 
     fun openBot(link: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }
@@ -332,17 +366,23 @@ fun TelegramPanel(vm: Model) {
                 modifier = Modifier.fillMaxWidth()) { Text("Отвязать Telegram") }
         } else if (state.botUrl != null) {
             Text("Подтверди вход в боте. Вернись в XMP после нажатия Start.", color = Ink)
-            Button(onClick = { state.botUrl?.let(::openBot) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть Telegram") }
+            TelegramLoginButton(vm, showStatus = false)
             TextButton(onClick = { scope.launch { vm.telegram.unlink() } }) { Text("Отмена") }
         } else {
             Text("Вход через Telegram и доставка музыки с бота", color = Ink, fontSize = 13.sp)
-            OutlinedTextField(url, { url = it }, label = { Text("Адрес сервера или ссылка подключения") },
-                singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(pin, { pin = it }, label = { Text("Отпечаток TLS (локальный сервер)") },
-                singleLine = true, modifier = Modifier.fillMaxWidth())
-            Button(onClick = { scope.launch { vm.telegram.pair(url, pin)?.let(::openBot) } },
-                enabled = !state.busy && url.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                Text("Войти через Telegram")
+            if (!configure && state.url.isNotBlank()) TelegramLoginButton(vm, showStatus = false) { configure = true }
+            TextButton(onClick = { configure = !configure }) {
+                Text(if (configure) "Скрыть настройки сервера" else "Другой сервер", color = Ink)
+            }
+            if (configure) {
+                OutlinedTextField(url, { url = it }, label = { Text("Адрес сервера или ссылка подключения") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(pin, { pin = it }, label = { Text("Отпечаток TLS (локальный сервер)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                Button(onClick = { scope.launch { vm.telegram.pair(url, pin)?.let(::openBot) } },
+                    enabled = !state.busy && url.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                    Text("Войти через Telegram")
+                }
             }
         }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Red)
