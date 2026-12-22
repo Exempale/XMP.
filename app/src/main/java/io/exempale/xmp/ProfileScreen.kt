@@ -36,6 +36,7 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
     val transfers by remember { vm.dao.transfers() }.collectAsStateWithLifecycle(emptyList())
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val connected by vm.authenticated.collectAsStateWithLifecycle()
+    val telegram by vm.telegram.state.collectAsStateWithLifecycle()
     val stats =
         remember(all) {
             Triple(
@@ -91,11 +92,11 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
                         Box(
                             Modifier.size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (connected) Color(0xff64d499) else Ink)
+                                .background(if (connected || telegram.name != null) Color(0xff64d499) else Ink)
                         )
                         Text(
                             if (connected) status.ifBlank { "Подключено" }
-                            else "Аккаунт не подключён",
+                            else telegram.name?.let { "Telegram · $it" } ?: "Аккаунт не подключён",
                             color = Ink,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -186,6 +187,7 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
         Box(Modifier.fillMaxWidth().pane(20).padding(horizontal=14.dp)) {
             ProfileRow(Icons.Outlined.BarChart,"Статистика","Мои итоги и история",false,statsOpen)
         }
+        TelegramPanel(vm)
         PersonalSettings(vm,config)
         UpdatePanel(vm)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {

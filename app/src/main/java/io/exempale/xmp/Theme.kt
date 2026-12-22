@@ -11,6 +11,7 @@ class Xmp : android.app.Application() {
     override fun onCreate() {
         super.onCreate()
         startSnapshots(repo)
+        if (getSharedPreferences("private", 0).contains("telegram-session")) scheduleTelegram(this)
         // Previous releases could store a token supplied at build time. Its origin was not
         // recorded.
         // Require an explicit login once after the upgrade, preserving the account's library and

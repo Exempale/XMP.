@@ -6,3 +6,10 @@ local.properties
 *.jks
 *.keystore
 *.apk
+
+.env
+.env.*
+!.env.example
+telegram-server/data/
+__pycache__/
+.venv/

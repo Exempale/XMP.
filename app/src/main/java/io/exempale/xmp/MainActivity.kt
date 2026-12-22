@@ -175,7 +175,8 @@ fun App(vm: Model) {
     val authenticated by vm.authenticated.collectAsStateWithLifecycle()
     val skip = settings[booleanPreferencesKey("onboardSkip")] == true
     val loginPromptRequired by vm.loginPromptRequired.collectAsStateWithLifecycle()
-    val onboard = !authenticated && (!skip || loginPromptRequired)
+    val telegramState by vm.telegram.state.collectAsStateWithLifecycle()
+    val onboard = !authenticated && telegramState.name == null && (!skip || loginPromptRequired)
     BackHandler(modal != "" || page != 0) { if (modal != "") modal = "" else page = 0 }
     fun like() {
         if (id == LIVE_ID) { live?.let { vm.radioLike(it) { vm.notice.value = "Выберите версию трека во вкладке Радио" } }; return }
@@ -240,6 +241,7 @@ fun App(vm: Model) {
     }
     ThemeSync(vm,t?.art)
     UpdatePrompt(vm)
+    TelegramForeground(vm)
     Surface(color = AppBlack, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding()) {
             if (notice != "" || error != "")
