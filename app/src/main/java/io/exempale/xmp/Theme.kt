@@ -11,6 +11,7 @@ class Xmp : android.app.Application() {
     override fun onCreate() {
         super.onCreate()
         startSnapshots(repo)
+        scheduleUpdateChecks(this)
         val legacy = getSharedPreferences("telegram_bridge", 0)
         if (!legacy.getBoolean("deliveryRemoved", false)) {
             androidx.work.WorkManager.getInstance(this).cancelUniqueWork("telegram-delivery")

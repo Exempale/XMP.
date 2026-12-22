@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     private val vm by viewModels<Model>()
+    private val notificationPermission = registerForActivityResult(RequestPermission()) {}
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
@@ -56,6 +57,14 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
         )
         setContent { MaterialTheme(colorScheme = colors) { App(vm) } }
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            val prefs = getSharedPreferences("release_cache", 0)
+            if (!prefs.getBoolean("notificationPermissionAsked", false)) {
+                prefs.edit().putBoolean("notificationPermissionAsked", true).apply()
+                notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 }
 

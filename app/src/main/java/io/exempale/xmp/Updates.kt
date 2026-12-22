@@ -65,6 +65,9 @@ data class UpdateState(
 
 private class UpdateFailure(val text: String) : Exception()
 
+private val releaseCheckLock = Any()
+private const val ACTIVE_CHECK_INTERVAL = 30_000L
+
 class ReleaseUpdater(private val context: Context, private val scope: CoroutineScope) {
     private val cache = context.getSharedPreferences("release_cache", 0)
     val state = MutableStateFlow(cachedRelease() ?: UpdateState())
@@ -89,10 +92,30 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
 
     private fun retryPending() = System.currentTimeMillis() < cache.getLong("retryAfter", 0L)
 
+    private fun claimCheck(): Boolean = synchronized(releaseCheckLock) {
+        if (retryPending() || recentlyChecked(ACTIVE_CHECK_INTERVAL)) return@synchronized false
+        cache.edit().putLong("lastAttempt", System.currentTimeMillis()).apply()
+        true
+    }
+
     fun checkAutomatically() {
         val current = state.value
-        if (current.busy || current.file != null || retryPending() || recentlyChecked(30 * 60 * 1000L)) return
+        if (current.busy || current.file != null) return
+        val cached = cachedRelease()
+        if (cached?.release != null && cached.release.tag != current.release?.tag) state.value = cached
+        if (retryPending() || recentlyChecked(ACTIVE_CHECK_INTERVAL)) return
         runUpdate()
+    }
+
+    suspend fun checkInBackground(): Release? = withContext(Dispatchers.IO) {
+        if (!claimCheck()) return@withContext cachedRelease()?.release
+        try {
+            latest().release
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            cachedRelease()?.release
+        }
     }
 
     private fun connection(link: String): HttpsURLConnection =
@@ -110,9 +133,9 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
 
     private fun latest(): UpdateState {
         // The public releases redirect gives the current tag without the REST API quota.
-        // A minute-based query avoids stale redirects in intermediate HTTP caches.
-        val minute = System.currentTimeMillis() / 60_000L
-        val request = connection("https://github.com/Exempale/XMP./releases/latest?xmp=$minute")
+        // A short time bucket avoids stale redirects in intermediate HTTP caches.
+        val bucket = System.currentTimeMillis() / ACTIVE_CHECK_INTERVAL
+        val request = connection("https://github.com/Exempale/XMP./releases/latest?xmp=$bucket")
         request.instanceFollowRedirects = false
         request.useCaches = false
         request.setRequestProperty("Cache-Control", "no-cache")
@@ -221,11 +244,10 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
     fun runUpdate(release: Release? = null) {
         if (state.value.busy) return
         if (release == null) {
-            if (retryPending() || recentlyChecked(60_000L)) {
+            if (!claimCheck()) {
                 state.value = cachedRelease() ?: UpdateState("Повторная проверка обновлений позже")
                 return
             }
-            cache.edit().putLong("lastAttempt", System.currentTimeMillis()).apply()
         }
         state.value =
             UpdateState(if (release == null) "Проверяем релизы…" else "Загрузка…", release, true)
@@ -250,15 +272,14 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
 @Composable
 fun UpdatePrompt(vm: Model) {
     val owner = LocalLifecycleOwner.current
-    val online by vm.connected.collectAsStateWithLifecycle()
     val status by vm.updater.state.collectAsStateWithLifecycle()
     var dismissedTag by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(owner, online) {
-        if (online) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 vm.updater.checkAutomatically()
-                delay(60_000)
+                delay(ACTIVE_CHECK_INTERVAL)
             }
         }
     }
