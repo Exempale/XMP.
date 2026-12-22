@@ -239,6 +239,7 @@ fun App(vm: Model) {
         }
     }
     ThemeSync(vm,t?.art)
+    UpdatePrompt(vm)
     Surface(color = AppBlack, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding()) {
             if (notice != "" || error != "")

@@ -20,6 +20,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
 import java.io.File
 import java.io.IOException
 import java.net.URL
@@ -61,6 +67,16 @@ private class UpdateFailure(val text: String) : Exception()
 
 class ReleaseUpdater(private val context: Context, private val scope: CoroutineScope) {
     val state = MutableStateFlow(UpdateState())
+    private var lastAutomaticCheck: Long? = null
+
+    fun checkAutomatically() {
+        val current = state.value
+        if (current.busy || current.file != null) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastAutomaticCheck?.let { now - it < 30 * 60 * 1000L } == true) return
+        lastAutomaticCheck = now
+        runUpdate()
+    }
 
     private fun connection(link: String): HttpsURLConnection =
         (URL(link).openConnection() as HttpsURLConnection).apply {
@@ -167,14 +183,49 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: UpdateFailure) {
-                    UpdateState(e.text)
+                    UpdateState(e.text, release)
                 } catch (e: IOException) {
                     UpdateState("Ошибка соединения или записи. Повтори попытку.", release)
                 } catch (e: Exception) {
-                    UpdateState("Не удалось обработать релиз")
+                    UpdateState("Не удалось обработать релиз", release)
                 }
         }
     }
+}
+
+@Composable
+fun UpdatePrompt(vm: Model) {
+    val owner = LocalLifecycleOwner.current
+    val online by vm.connected.collectAsStateWithLifecycle()
+    val status by vm.updater.state.collectAsStateWithLifecycle()
+    var dismissedTag by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(owner, online) {
+        if (online) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                vm.updater.checkAutomatically()
+                delay(60_000)
+            }
+        }
+    }
+
+    val release = status.release ?: return
+    if (release.tag == dismissedTag) return
+    AlertDialog(
+        onDismissRequest = { dismissedTag = release.tag },
+        containerColor = Panel,
+        title = { Text("Доступно обновление", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                UpdatePanel(vm)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { dismissedTag = release.tag }) {
+                Text("Позже", color = Ink)
+            }
+        },
+    )
 }
 
 @Composable
