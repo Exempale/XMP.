@@ -12,7 +12,7 @@ android {
  namespace="io.exempale.xmp"
  compileSdk=36
  defaultConfig {
-    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=36; versionCode=33; versionName="0.33"
+    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=36; versionCode=34; versionName="0.34"
     manifestPlaceholders["YANDEX_CLIENT_ID"]=yandexId.ifBlank{"unconfiguredxmp"}
     buildConfigField("boolean","LOGIN_ENABLED",yandexId.isNotBlank().toString())
  }

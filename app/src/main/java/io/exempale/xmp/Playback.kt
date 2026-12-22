@@ -1151,8 +1151,15 @@ class Playback : MediaLibraryService(), Player.Listener {
                         val source = songs.find { it.track.id == key }?.path ?: return@launch
                         repo.import(listOf(Uri.parse(source)), false, "♥") {}
                     } else if (key == LIVE_ID) {
-                        // Эфир: ищем звучащую композицию в Яндекс Музыке и лайкаем её.
                         val song = radioSong ?: return@launch
+                        val matches = repo.dao.songs().first().filter { song.matches(it.track.title, it.track.artist) }
+                        val existing = matches.firstOrNull { it.track.liked }
+                            ?: matches.firstOrNull { it.track.remote != null || it.path != null }
+                        if (existing != null) {
+                            repo.like(existing.track)
+                            schedule(this@Playback)
+                            return@launch
+                        }
                         val exact =
                             repo.provider().search(song.query, 0).songs
                                 .firstOrNull { song.matches(it.title, it.artist) }

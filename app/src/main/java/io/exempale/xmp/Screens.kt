@@ -88,11 +88,16 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
         remember(all, playable, list, links, sort) {
             val ids = links.filter { it.list == list }.map { it.id }.toSet()
             val indexed = playable.associateBy { it.track.id }
-            all.map { indexed[it.track.id] ?: it }
-                .filter {
-                    val t = it.track
-                    list == "" || list == "♥" && t.liked || t.id in ids
-                }.let { songs -> when (sort) { 1 -> songs.sortedBy { it.track.title.lowercase() }; 2 -> songs.sortedBy { it.track.artist.lowercase() }; else -> songs } }
+            all.filter { saved ->
+                    val t = saved.track
+                    when (list) {
+                        "♥" -> t.liked
+                        "" -> t.liked || t.remote == null || links.any { it.id == t.id && it.list != "♥" }
+                        else -> t.id in ids
+                    }
+                }
+                .map { saved -> indexed[saved.track.id]?.copy(track = saved.track) ?: saved }
+                .let { songs -> when (sort) { 1 -> songs.sortedBy { it.track.title.lowercase() }; 2 -> songs.sortedBy { it.track.artist.lowercase() }; else -> songs } }
         }
     val visible = remember(sorted, query) { filterSavedTracks(sorted, query) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {

@@ -294,11 +294,12 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         library.any { it.track.liked && song.matches(it.track.title, it.track.artist) }
 
     internal fun radioLike(song: AirSong, choose: (List<Remote>) -> Unit = {}) = task {
-        val existing = songs.value.firstOrNull { song.matches(it.track.title, it.track.artist) }
-        if (existing?.track?.remote != null) {
-            saveRemote(existing.track.asRemote(), true)
-        } else if (existing != null && existing.path != null) {
-            if (!existing.track.liked) repo.like(existing.track)
+        val matchesInLibrary = songs.value.filter { song.matches(it.track.title, it.track.artist) }
+        val existing = matchesInLibrary.firstOrNull { it.track.liked }
+            ?: matchesInLibrary.firstOrNull { it.track.remote != null || it.path != null }
+        if (existing != null) {
+            repo.like(existing.track)
+            schedule(c)
         } else {
             val matches = repo.provider().search(song.query, 0).songs
             val exact = matches.firstOrNull { song.matches(it.title, it.artist) }
