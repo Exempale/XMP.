@@ -1100,7 +1100,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                 if (player.isPlaying) {
                     if (ticks % 10 == 0) checkpoint()
                     failures = 0
-                    if (ticks % 20 == 0) updateWidgets()
+                    if (player.currentMediaItem?.mediaId == LIVE_ID || ticks % 20 == 0) updateWidgets()
                     if (++ticks % 10 == 0) {
                         save()
                         if (wave) refreshCandidates()
@@ -1296,8 +1296,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                     radioSong = song
                     if (song?.art != radioArtUri) {
                         radioArtUri = song?.art
-                        widgetUri = null
-                        updateWidgets(force = true)
+                        updateWidgets()
                     }
                     delay(20000)
                 }
@@ -1315,8 +1314,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             return
         val radio = player.currentMediaItem?.mediaId == LIVE_ID
         val art =
-            (if (radio) radioArtUri else player.mediaMetadata.artworkUri?.toString())
-                ?: player.mediaMetadata.artworkUri?.toString()
+            if (radio) null else player.mediaMetadata.artworkUri?.toString()
         if (art != widgetUri) {
             widgetUri = art
             widgetCover = null

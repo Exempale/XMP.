@@ -21,6 +21,7 @@ internal class RadioSource(private val standard: MediaSource.Factory) :
     override fun createMediaSource(mediaItem: MediaItem): MediaSource =
         when {
             mediaItem.mediaId == LIVE_ID -> live
+            mediaItem.mediaId.startsWith("stream-medved-track-") -> episodes
             mediaItem.mediaId.startsWith("stream-podcast-") -> episodes
             else -> standard
         }.createMediaSource(mediaItem)

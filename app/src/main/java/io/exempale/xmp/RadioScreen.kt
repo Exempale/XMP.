@@ -102,7 +102,6 @@ internal fun RadioScreen(
     var choices by remember { mutableStateOf<List<Remote>?>(null) }
     val library by vm.songs.collectAsState()
     val transfers by vm.transfers.collectAsState()
-    var savingChoice by remember { mutableStateOf(false) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(owner, podcasts, retry, now.takeUnless { podcasts }) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -126,11 +125,11 @@ internal fun RadioScreen(
     LaunchedEffect(lookup) {
         val song = lookup ?: return@LaunchedEffect
         try {
-            vm.radioHistory(song) { savingChoice = false; choices = it }
+            vm.radioHistory(song)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            vm.notice.value = "Проверьте интернет и вход в Яндекс Музыку"
+            vm.notice.value = "Не удалось получить аудио MEDVED RADIO"
         } finally {
             if (lookup == song) lookup = null
         }
@@ -213,7 +212,7 @@ internal fun RadioScreen(
         AlertDialog(
             onDismissRequest = { choices = null },
             containerColor = Panel,
-            title = { Text("Яндекс Музыка") },
+            title = { Text("Сохранить полную версию из Яндекс Музыки") },
             text = {
                 if (rows.isEmpty()) Text("Совпадений нет")
                 else
@@ -221,7 +220,7 @@ internal fun RadioScreen(
                         items(rows) { r ->
                             RadioRow(r.title, r.artist, r.cover, false, false) {
                                 choices = null
-                                if (savingChoice) vm.radioSave(r) else vm.radioChoice(r)
+                                vm.radioSave(r)
                             }
                         }
                     }
@@ -293,7 +292,7 @@ internal fun RadioScreen(
                             now?.art,
                             id == LIVE_ID && playing,
                             false,
-                            favorite = now?.let { song -> { vm.radioLike(song) { savingChoice = true; choices = it } } },
+                            favorite = now?.let { song -> { vm.radioLike(song) { choices = it } } },
                             liked = now?.let { vm.radioLiked(it, library) } == true,
                         ) {
                             lookup = null
@@ -384,18 +383,18 @@ internal fun RadioScreen(
                         listOfNotNull(song.at?.let { radioClock.format(it) }, song.artist)
                             .joinToString("  ·  "),
                         song.art,
-                        false,
+                        id == "stream-medved-track-${song.stationId}" && playing,
                         lookup == song,
-                        favorite = { vm.radioLike(song) { savingChoice = true; choices = it } },
+                        favorite = { vm.radioLike(song) { choices = it } },
                         liked = vm.radioLiked(song, library),
                     ) {
-                        lookup = song
+                        if (id == "stream-medved-track-${song.stationId}") vm.toggle() else lookup = song
                     }
                 }
                 item {
                     RadioHeading("Звучало недавно")
                     Text(
-                        "Время на устройстве · Треки из медиатеки и Яндекс Музыки",
+                        "Время на устройстве · Демо с MEDVED RADIO",
                         fontSize = 12.sp,
                         color = Ink,
                     )
@@ -428,12 +427,12 @@ internal fun RadioScreen(
                         listOfNotNull(song.at?.let { radioClock.format(it) }, song.artist)
                             .joinToString("  ·  "),
                         song.art,
-                        false,
+                        id == "stream-medved-track-${song.stationId}" && playing,
                         lookup == song,
-                        favorite = { vm.radioLike(song) { savingChoice = true; choices = it } },
+                        favorite = { vm.radioLike(song) { choices = it } },
                         liked = vm.radioLiked(song, library),
                     ) {
-                        lookup = song
+                        if (id == "stream-medved-track-${song.stationId}") vm.toggle() else lookup = song
                     }
                 }
             } else {

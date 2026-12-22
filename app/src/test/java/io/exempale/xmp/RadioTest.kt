@@ -49,6 +49,17 @@ class RadioTest {
     }
 
     @Test
+    fun stationAudioUsesTrackIdAndPrefersUploadedClip() {
+        assertEquals(18L, obj("""{"id":18,"title":"A","artist":"B"}""").airSong()?.stationId)
+        assertEquals(19L, obj("""{"trackId":19,"title":"A","artist":"B"}""").airSong()?.stationId)
+        assertEquals("https://www.radiomedved.ru/uploads/clip.mp3",
+            obj("""{"track":{"custom_clip_url":"/uploads/clip.mp3","preview_url":"https://example.com/demo.m4a"}}""").stationAudio())
+        assertEquals("https://example.com/demo.m4a",
+            obj("""{"track":{"custom_clip_url":null,"preview_url":"https://example.com/demo.m4a"}}""").stationAudio())
+        assertNull(obj("""{"track":{"preview_url":null}}""").stationAudio())
+    }
+
+    @Test
     fun missingTitleDoesNotInventSong() {
         assertNull(obj("""{"title":null}""").airSong())
     }

@@ -1,0 +1,54 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_radio_bg">
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_dots" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:orientation="vertical" android:padding="10dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="0dp"
+            android:layout_weight="1" android:gravity="center_vertical">
+            <LinearLayout android:id="@id/widget_cover" android:layout_width="70dp" android:layout_height="70dp"
+                android:orientation="vertical" android:gravity="center" android:background="@drawable/widget_chip"
+                android:contentDescription="MEDVED RADIO">
+                <ImageView android:layout_width="38dp" android:layout_height="35dp"
+                    android:src="@drawable/medved_station" android:scaleType="fitCenter"/>
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="MEDVED" android:textColor="#FFFFFF" android:textStyle="bold"
+                    android:textSize="9sp" android:includeFontPadding="false"/>
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="· RADIO ·" android:textColor="#FF4658" android:textStyle="bold"
+                    android:textSize="8sp" android:includeFontPadding="false"/>
+            </LinearLayout>
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:orientation="vertical" android:paddingStart="8dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                    <ImageView android:id="@id/widget_broadcast" android:layout_width="18dp" android:layout_height="18dp"
+                        android:layout_marginEnd="3dp" android:src="@drawable/w_broadcast" android:contentDescription="Радио"/>
+                    <LinearLayout android:id="@id/widget_open" android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:orientation="vertical">
+                        <TextView android:id="@id/widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:text="Medved Radio" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold"
+                            android:maxLines="2" android:ellipsize="end"/>
+                        <TextView android:id="@id/widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
+                            android:text="Прямой эфир ●" android:textColor="#B9B7BA" android:textSize="10sp" android:maxLines="1"/>
+                    </LinearLayout>
+                    <ImageButton android:id="@id/widget_heart" android:layout_width="32dp" android:layout_height="32dp"
+                        android:padding="6dp" android:src="@drawable/w_heart" android:scaleType="centerInside"
+                        android:background="@drawable/widget_chip" android:contentDescription="Нравится"/>
+                    <ImageButton android:id="@id/widget_more" android:layout_width="32dp" android:layout_height="32dp"
+                        android:layout_marginStart="3dp" android:padding="6dp" android:src="@drawable/w_more"
+                        android:background="@drawable/widget_chip" android:scaleType="centerInside" android:contentDescription="Радио"/>
+                </LinearLayout>
+                <ImageView android:id="@id/widget_equalizer" android:layout_width="match_parent" android:layout_height="26dp"
+                    android:layout_marginTop="4dp" android:scaleType="fitXY" android:src="@drawable/widget_equal"
+                    android:contentDescription="Уровень звука"/>
+            </LinearLayout>
+        </LinearLayout>
+        <FrameLayout android:layout_width="match_parent" android:layout_height="52dp">
+            <ImageButton android:id="@id/widget_play" android:layout_width="48dp" android:layout_height="48dp"
+                android:layout_gravity="center" android:background="@drawable/widget_radio_play"
+                android:padding="13dp" android:src="@drawable/w_play" android:scaleType="fitCenter"
+                android:contentDescription="Пуск или пауза"/>
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>

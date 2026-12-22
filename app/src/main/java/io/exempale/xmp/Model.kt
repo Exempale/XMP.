@@ -366,33 +366,31 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         playMedia(listOf(item), source=if (episode==null) "Радио" else "Подкасты", position=episode?.let { c.getSharedPreferences("podcast_positions",0).getLong(it.id,0L).coerceIn(0L,(it.ms-1).coerceAtLeast(0L)) } ?: 0L)
     }
 
-    internal suspend fun radioHistory(song: AirSong, choose: (List<Remote>) -> Unit) {
-        val ticket=++generation
-        val local = (songs.value + device.value).firstOrNull {
-            it.path != null && song.matches(it.track.title,it.track.artist)
-        }
-        if(local != null) {
-            play(listOf(local),source="Радио")
+    internal suspend fun radioHistory(song: AirSong) {
+        val stationId = song.stationId ?: run {
+            notice.value = "У станции нет аудио для этой записи"
             return
         }
-        val results=repo.provider().search(song.query,0).songs
-        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        if(ticket!=generation) return
-        val exact=results.firstOrNull { song.matches(it.title,it.artist) }
-        val item=exact?.let { streamItem(repo,it) }
-        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        if(ticket!=generation) return
-        if(item!=null) playMedia(listOf(item),source="Радио")
-        else choose(results.take(8))
-    }
-
-    internal fun radioChoice(remote:Remote) = task {
-        val ticket=++generation
-        val item=streamItem(repo,remote)
-        if(ticket==generation) {
-            if(item!=null) playMedia(listOf(item),source="Радио")
-            else notice.value="Трек недоступен в Яндекс Музыке"
+        val ticket = ++generation
+        val url = medved("tracks/$stationId").stationAudio()
+        currentCoroutineContext().ensureActive()
+        if (ticket != generation) return
+        if (url == null) {
+            notice.value = "Демо трека недоступно на MEDVED RADIO"
+            return
         }
+        val item = androidx.media3.common.MediaItem.Builder()
+            .setMediaId("stream-medved-track-$stationId")
+            .setUri(url)
+            .setMediaMetadata(
+                androidx.media3.common.MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .setArtist(song.artist)
+                    .setAlbumTitle("MEDVED RADIO · Демо")
+                    .setArtworkUri(song.art?.let { Uri.parse(it) })
+                    .build()
+            ).build()
+        playMedia(listOf(item), source = "Радио")
     }
 
     fun stream(raw: String) {

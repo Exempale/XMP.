@@ -179,6 +179,50 @@ private fun liveSubtitle(): CharSequence {
     return span
 }
 
+// RemoteViews has no custom drawing. Send only the small waveform bitmap between full updates.
+private fun radioWave(playing: Boolean, now: Long): Bitmap {
+    val bitmap = Bitmap.createBitmap(320, 52, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val level = if (playing) Audio.meter.value.coerceIn(0f, 1f) else 0f
+    for (bar in 0 until 34) {
+        val x = 7f + bar * 9.2f
+        val envelope = kotlin.math.sin(Math.PI * bar / 33).toFloat().coerceAtLeast(0f)
+        val pulse = (kotlin.math.sin(bar * 1.8 + now / 310.0) * .5 + .5).toFloat()
+        val h = 4f + 36f * envelope * level * (.3f + .7f * pulse)
+        val active = playing && envelope > .25f && level > .015f
+        paint.color = if (active) 0x45FF2037 else 0x00242424
+        canvas.drawRoundRect(x - 4f, 26f - h / 2 - 3f, x + 4f, 26f + h / 2 + 3f, 4f, 4f, paint)
+        paint.color = if (active) 0xFFFF283B.toInt() else 0xFF393638.toInt()
+        canvas.drawRoundRect(x - 2.4f, 26f - h / 2, x + 2.4f, 26f + h / 2, 2.4f, 2.4f, paint)
+    }
+    return bitmap
+}
+
+private fun renderRadioWidget(context: Context, manager: AppWidgetManager, type: Class<*>,
+    ids: IntArray, state: WidgetState, full: Boolean, wave: Bitmap) {
+    val layout = if (type == CompactWidget::class.java) R.layout.widget_radio_compact else R.layout.widget_radio
+    val view = RemoteViews(context.packageName, layout)
+    view.setImageViewBitmap(R.id.widget_equalizer, wave)
+    if (!full) {
+        manager.partiallyUpdateAppWidget(ids, view)
+        return
+    }
+    view.setTextViewText(R.id.widget_artist, liveSubtitle())
+    view.setImageViewResource(R.id.widget_play, if (state.playRequested) R.drawable.w_pause else R.drawable.w_play)
+    view.setImageViewResource(R.id.widget_heart, if (state.liked) R.drawable.w_heart_active else R.drawable.w_heart)
+    val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    for ((action, button) in widgetButtons.filterKeys { it == "xmp.play" || it == "xmp.heart" }) {
+        view.setOnClickPendingIntent(button, PendingIntent.getBroadcast(context, button, Intent(context, type).setAction(action), flags))
+    }
+    val radioTab = PendingIntent.getActivity(context, 45, Intent(context, MainActivity::class.java).setAction("xmp.radio")
+        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags)
+    for (button in listOf(R.id.widget_open, R.id.widget_cover, R.id.widget_broadcast, R.id.widget_more)) {
+        view.setOnClickPendingIntent(button, radioTab)
+    }
+    manager.updateAppWidget(ids, view)
+}
+
 /** The launcher animates the clock itself. Only the progress bar is updated periodically. */
 fun renderWidgets(
     context: Context,
@@ -217,7 +261,7 @@ fun renderWidgets(
                     if (radio) "Прямой эфир ●"
                     else player.mediaMetadata.artist?.toString()
                         ?: if (starting) "Подготовка волны…" else "Нажмите, чтобы слушать",
-                    cover,
+                    if (radio) null else cover,
                     player.playWhenReady == true || starting,
                     player.isPlaying == true,
                     player.displayDuration() ?: 0L,
@@ -233,8 +277,8 @@ fun renderWidgets(
                 saved.getString("title", "Моя волна") ?: "Моя волна",
                 saved.getString("artist", "Нажмите, чтобы слушать") ?: "Нажмите, чтобы слушать",
                 cover,
-                saved.getBoolean("playing", false),
-                saved.getBoolean("playing", false),
+                false,
+                false,
                 0L,
                 false,
                 false,
@@ -243,6 +287,19 @@ fun renderWidgets(
             )
         val now = SystemClock.elapsedRealtime()
         val full = force || displayed != state || previousWidgets != ids
+        if (state.radio) {
+            val interactive = context.getSystemService(android.os.PowerManager::class.java).isInteractive
+            if (!full && (!state.playing || !interactive || now - lastPositionUpdate < 480)) return
+            val wave = radioWave(state.playing, now)
+            for ((type, _, widgetIds) in widgets) {
+                if (widgetIds.isNotEmpty()) renderRadioWidget(context, manager, type, widgetIds, state, full, wave)
+            }
+            displayed = state
+            previousWidgets = ids
+            lastPositionUpdate = now
+            if (player != null && full) persist(context, state)
+            return
+        }
         if (!full && !seek && (!state.playing || now - lastPositionUpdate < 10000)) return
         for ((type, layout, widgetIds) in widgets) {
             if (widgetIds.isEmpty()) continue

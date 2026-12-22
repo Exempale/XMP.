@@ -369,6 +369,7 @@ fun PlayerScreen(
                     Text("Я. Волна", fontSize=20.sp,fontWeight=FontWeight.Bold)
                 else if (Audio.engine?.wave == true) WaveTitle(20.dp) else Text(
                     if (s?.track?.id == LIVE_ID) "MEDVED RADIO"
+                    else if (s?.track?.id?.startsWith("stream-medved-track-") == true) "MEDVED RADIO · Демо"
                     else if (s?.track?.id?.startsWith("stream-podcast-") == true) "Подкасты"
                     else if (s?.track?.id?.startsWith("stream-") == true) "Аудиопоток"
                     else "Медиатека",

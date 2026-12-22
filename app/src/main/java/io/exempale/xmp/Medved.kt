@@ -16,6 +16,7 @@ internal data class AirSong(
     val artist: String,
     val art: String?,
     val at: Instant?,
+    val stationId: Long? = null,
 ) {
     val query
         get() = artist.replace('/', ' ') + " " + title
@@ -67,7 +68,13 @@ internal fun JsonObject.airSong(): AirSong? {
         field("artist"),
         field("cover").ifEmpty { field("cover_url") }.web(),
         runCatching { Instant.parse(time) }.getOrNull(),
+        field("trackId").ifEmpty { field("id") }.toLongOrNull()?.takeIf { it > 0 },
     )
+}
+
+internal fun JsonObject.stationAudio(): String? {
+    val track = get("track") as? JsonObject ?: this
+    return track.field("custom_clip_url").web() ?: track.field("preview_url").web()
 }
 
 internal fun JsonObject.airHistory(now: AirSong?) =
