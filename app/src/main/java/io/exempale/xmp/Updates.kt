@@ -110,8 +110,12 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
 
     private fun latest(): UpdateState {
         // The public releases redirect gives the current tag without the REST API quota.
-        val request = connection("https://github.com/Exempale/XMP./releases/latest")
+        // A minute-based query avoids stale redirects in intermediate HTTP caches.
+        val minute = System.currentTimeMillis() / 60_000L
+        val request = connection("https://github.com/Exempale/XMP./releases/latest?xmp=$minute")
         request.instanceFollowRedirects = false
+        request.useCaches = false
+        request.setRequestProperty("Cache-Control", "no-cache")
         val tag = try {
             when (request.responseCode) {
                 301, 302, 307, 308 -> {
