@@ -83,9 +83,7 @@ suspend fun Repository.streamUrl(remoteId: String, source: String = "ya"): Strin
             "sc" ->
                 if (cap == null || cap > 192) listOf("hq" to listOf("mp3"), "nq" to listOf("aac", "mp3"))
                 else listOf("nq" to listOf("aac", "mp3"))
-            "yt" ->
-                if (cap == null || cap > 192) listOf("hq" to listOf("m4a", "opus"), "nq" to listOf("m4a", "opus", "mp3"))
-                else listOf("nq" to listOf("m4a", "opus", "mp3"))
+            "yt" -> listOf(youtubeQuality(cap) to listOf("m4a", "opus", "mp3"))
             "sp" -> listOf((when (cap) { 128 -> "low"; 192 -> "nq"; else -> "hq" }) to listOf("ogg_vorbis"))
             else ->
                 when (cap) {
@@ -100,10 +98,21 @@ suspend fun Repository.streamUrl(remoteId: String, source: String = "ya"): Strin
                         )
                 }
         }
-    val api = runCatching { provider(source) }.getOrNull() ?: return null
-    for ((quality, codecs) in tiers) {
-        val url = runCatching { api.files(remoteId, quality, codecs).firstOrNull() }.getOrNull()
-        if (url != null) return url
+    try {
+        val api = searchProvider(source)
+        for ((quality, codecs) in tiers) {
+            try {
+                api.files(remoteId, quality, codecs).firstOrNull()?.let { return it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                continue
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        return null
     }
     return null
 }
@@ -964,22 +973,14 @@ class Playback : MediaLibraryService(), Player.Listener {
         seekJob =
             scope.launch {
                 try {
-                    val (quality, codecs) =
-                        when (source) {
-                            "sc" -> "hq" to listOf("mp3")
-                            "yt" -> "hq" to listOf("m4a", "opus")
-                            "sp" -> "hq" to listOf("ogg_vorbis", "mp3")
-                            else -> "hq" to listOf("mp3")
-                        }
-                    val url =
-                        repo.provider(source).files(remote, quality, codecs).first()
+                    val url = repo.streamUrl(remote, source) ?: error("No stream")
                     ensureActive()
                     if (player.currentMediaItem != item) return@launch
                     if (!player.isCurrentMediaItemSeekable) {
                         val index = player.currentMediaItemIndex
                         val mime =
                             when (source) {
-                                "yt" -> MimeTypes.AUDIO_MP4
+                                "yt" -> null // YouTube can return either MP4 or WebM.
                                 "sp" -> MimeTypes.AUDIO_OGG
                                 else -> MimeTypes.AUDIO_MPEG
                             }

@@ -37,6 +37,9 @@ import io.exempale.provider.Sources
  */
 class ServiceAuthActivity : ComponentActivity() {
     private val service by lazy { intent.getStringExtra("service").orEmpty() }
+    private val watchId by lazy {
+        intent.getStringExtra("watchId")?.takeIf { service == Sources.YOUTUBE && it.matches(Regex("[A-Za-z0-9_-]{11}")) }
+    }
     private var soundcloudClientId by mutableStateOf<String?>(null)
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -57,7 +60,7 @@ class ServiceAuthActivity : ComponentActivity() {
                 Text(
                     when (service) {
                         Sources.SOUNDCLOUD -> "Вход в SoundCloud"
-                        Sources.YOUTUBE -> "Вход в YouTube Music"
+                        Sources.YOUTUBE -> if (watchId == null) "Вход в YouTube Music" else "YouTube Music"
                         else -> "Вход"
                     },
                     Modifier.weight(1f),
@@ -71,7 +74,7 @@ class ServiceAuthActivity : ComponentActivity() {
                     Text("Готово")
                 }
             }
-            Text(
+            if (watchId == null) Text(
                 when (service) {
                     Sources.SOUNDCLOUD -> "Войдите, затем нажмите «Готово»"
                     Sources.YOUTUBE -> "Войдите в аккаунт Google, затем нажмите «Готово»"
@@ -102,16 +105,17 @@ class ServiceAuthActivity : ComponentActivity() {
                                     return null
                                 }
                             }
-                        loadUrl(loginUrl(service))
+                        loadUrl(watchId?.let { "https://music.youtube.com/watch?v=$it" } ?: loginUrl(service))
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
+                onRelease = { it.stopLoading(); it.destroy() },
             )
         }
     }
 
     override fun finish() {
-        val payload = capture()
+        val payload = if (watchId == null) capture() else null
         if (payload != null) {
             intent.putExtra("payload", payload)
             setResult(RESULT_OK, intent)
@@ -138,7 +142,12 @@ class ServiceAuthActivity : ComponentActivity() {
             }
             Sources.YOUTUBE -> {
                 val jar = manager.getCookie("https://music.youtube.com").orEmpty()
-                if (!jar.contains("SAPISID") && !jar.contains("__Secure-1PAPISID")) null else jar
+                jar.takeIf { raw ->
+                    raw.split(';').any { entry ->
+                        entry.trim().substringBefore('=') in setOf("SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID") &&
+                            entry.substringAfter('=', "").isNotBlank()
+                    }
+                }
             }
             else -> null
         }

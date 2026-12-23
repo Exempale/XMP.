@@ -187,11 +187,7 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
             if (t.remote != null)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Download, null)
-                    val active =
-                        job != null &&
-                            job.state !in listOf("Пауза", "Готово", SPOTIFY_CACHED) &&
-                            !job.state.startsWith("Ошибка") &&
-                            !job.state.startsWith("Нет вариантов")
+                    val active = job?.active == true
                     Column(Modifier.weight(1f).padding(start = 15.dp)) {
                         Text(if (t.source == "sp") "Скачать в кэш Spotify" else "Скачать на устройство", fontSize = 15.sp)
                         if (t.source == "sp") Text("Для запуска требуется авторизация", color = Ink, fontSize = 12.sp)
@@ -348,7 +344,7 @@ private fun FeaturePanel(vm:Model,song:Song) {
             result= kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val cached=vm.dao.features(id)
                 if(cached?.revision==3 && retry==0) cached else {
-                    val path=song.path ?: song.track.remote?.let { vm.repo.streamUrl(it) } ?: error("No audio")
+                    val path=song.path ?: song.track.remote?.let { vm.repo.streamUrl(it, song.track.source) } ?: error("No audio")
                     decode(vm.c,id,path).also { vm.dao.feature(it) }
                 }
             }

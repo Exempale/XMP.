@@ -227,7 +227,7 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
         Column(Modifier.fillMaxWidth().pane(20).padding(horizontal = 14.dp, vertical = 5.dp)) {
             val active =
                 transfers.count {
-                    it.state != "Готово" && it.state != "Пауза" && !it.state.startsWith("Ошибка")
+                    it.active
                 }
             ProfileRow(
                 Icons.Outlined.Download,
@@ -567,6 +567,9 @@ internal fun ServicesPanel(vm: Model) {
             { open(Sources.YOUTUBE) },
             if (ytConnected) ({ vm.disconnectService(Sources.YOUTUBE) }) else null,
         )
+        if (ytConnected) TextButton({ open(Sources.YOUTUBE) }) {
+            Text("Повторно войти в YouTube Music")
+        }
     }
     if (Sources.SPOTIFY in services) {
         TextButton({ vm.checkSpotify() }) { Text("Проверить Spotify Premium") }

@@ -70,7 +70,7 @@ fun failure(e: Throwable): String =
                 429 -> "Слишком много запросов. Повторим позже."
                 else -> "Ошибка Яндекса · HTTP ${e.code()}"
             }
-        is java.io.IOException -> "Нет связи с Яндексом"
+        is java.io.IOException -> "Ошибка соединения или чтения данных"
         else -> "Не удалось обработать ответ"
     }
 

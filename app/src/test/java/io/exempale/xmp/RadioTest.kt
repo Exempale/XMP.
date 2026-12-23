@@ -60,6 +60,22 @@ class RadioTest {
     }
 
     @Test
+    fun medvedShowMatchesOnlyItsOwnBroadcastDateInMoscow() {
+        val rows = obj("""{"items":[{"id":"3","title":"Zoomer Club","episodes":[
+            {"id":61,"num":"008","date":"16-12-2026","preview_url":"/uploads/podcasts/one.mp3"},
+            {"id":60,"num":"007","date":"09-12-2026","preview_url":"/uploads/podcasts/two.mp3"}]}]}""").shows()
+        val show = obj("""{"title":"Medved Zoomer Club","artist":"Radio Medved","track_id":945,
+            "played_at":"2026-12-15T21:15:00Z"}""").airSong()!!
+        assertEquals(945L, show.stationId)
+        assertEquals("Zoomer Club · №008", show.episodeOnAirDate(rows)?.name)
+        val missing = show.copy(at = java.time.Instant.parse("2026-12-23T18:00:00Z"))
+        assertNull(missing.episodeOnAirDate(rows))
+        assertEquals(2, missing.episodesIn(rows).size)
+        assertTrue(show.copy(artist = "Another artist").episodesIn(rows).isEmpty())
+        assertTrue(show.copy(title = "Other show").episodesIn(rows).isEmpty())
+    }
+
+    @Test
     fun missingTitleDoesNotInventSong() {
         assertNull(obj("""{"title":null}""").airSong())
     }

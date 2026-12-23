@@ -469,19 +469,29 @@ fun Downloads(vm: Model, all: List<Song>, showHeading: Boolean = true) {
                     } else ""
             }
         }
-    val shown = libraryTransfers.take(40)
+    val failed = libraryTransfers.filter { it.failed }
+    if (failed.size > 1)
+        TextButton(onClick = { vm.retryFailedDownloads(failed) }) {
+            Text("Повторить неудачные загрузки (${failed.size})", color = Red)
+        }
+    var limit by remember { mutableIntStateOf(40) }
+    val shown = libraryTransfers.take(limit)
     shown.forEach { d ->
         val name = names[d.id]?.ifEmpty { "Файл" } ?: "Файл"
         Row(
-            Modifier.fillMaxWidth().pane().padding(8.dp),
+            Modifier.fillMaxWidth().padding(vertical = 3.dp).pane().padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
                 Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${d.state} · ${d.done/1024} КБ", color = Ink, fontSize = 12.sp)
+                if (d.failed && d.id.startsWith("yt-"))
+                    TextButton(onClick = { vm.youtubePage.value = d.id.removePrefix("yt-") }) {
+                        Text("Веб-плеер YouTube Music", color = Red, fontSize = 12.sp)
+                    }
             }
             if (d.state !in setOf("Готово", SPOTIFY_CACHED)) {
-                if (d.state == "Пауза" || d.state.startsWith("Ошибка"))
+                if (d.state == "Пауза" || d.failed)
                     Btn(Icons.Outlined.PlayArrow, "Продолжить") { vm.transferAction(d, "start") }
                 else Btn(Icons.Outlined.Pause, "Пауза") { vm.transferAction(d, "pause") }
             }
@@ -489,7 +499,9 @@ fun Downloads(vm: Model, all: List<Song>, showHeading: Boolean = true) {
         }
     }
     if (libraryTransfers.size > shown.size)
-        Text("И ещё ${libraryTransfers.size - shown.size} — старые скрыты", color = Ink, fontSize = 12.sp)
+        TextButton(onClick = { limit += 40 }) {
+            Text("Показать ещё ${minOf(40, libraryTransfers.size - shown.size)}", color = Red)
+        }
 }
 
 @Composable

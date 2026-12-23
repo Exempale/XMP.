@@ -151,7 +151,8 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             val uid = api.account()
             val account = c.getSharedPreferences("account", 0)
             val previous = account.getString("uid:$service", null)
-            if (previous != null && previous != uid) throw LoginFailure("Медиатека связана с другим аккаунтом")
+            if (previous != null && previous != uid && !(api is YouTubeMusic && api.containsSessionKey(previous)))
+                throw LoginFailure("Медиатека связана с другим аккаунтом")
             if (api is YouTubeMusic) api.verifyConnection()
             account.edit().putString("uid:$service", uid).apply()
             if (service == Sources.SPOTIFY) SpotifyBridge.audio?.disconnect()
@@ -547,17 +548,52 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         playMedia(listOf(item), source=if (episode==null) "Радио" else "Подкасты", position=episode?.let { c.getSharedPreferences("podcast_positions",0).getLong(it.id,0L).coerceIn(0L,(it.ms-1).coerceAtLeast(0L)) } ?: 0L)
     }
 
-    internal suspend fun radioHistory(song: AirSong) {
-        val stationId = song.stationId ?: run {
-            notice.value = "У станции нет аудио для этой записи"
-            return
-        }
+    internal suspend fun radioHistory(song: AirSong, chooseEpisode: (List<Episode>) -> Unit) {
         val ticket = ++generation
-        val url = medved("tracks/$stationId").stationAudio()
+        val stationId = song.stationId
+        val url = try {
+            stationId?.let { medved("tracks/$it").stationAudio() }
+        } catch (_: java.io.FileNotFoundException) {
+            null
+        }
         currentCoroutineContext().ensureActive()
         if (ticket != generation) return
         if (url == null) {
-            notice.value = "Демо трека недоступно на MEDVED RADIO"
+            if (song.isShow) {
+                val episodes = song.episodesIn(medved("podcasts").shows())
+                if (ticket != generation) return
+                val exact = song.episodeOnAirDate(episodes)
+                when {
+                    exact != null -> radioPlay(exact)
+                    episodes.isNotEmpty() -> chooseEpisode(episodes)
+                    else -> notice.value = "Станция пока не опубликовала выпуски этой передачи"
+                }
+                return
+            }
+            val local = (songs.value + device.value).firstOrNull {
+                it.path != null && song.matches(it.track.title, it.track.artist)
+            }
+            if (local != null) {
+                play(listOf(local), source = "Радио")
+                return
+            }
+            for (source in connectedSyncSources(c)) {
+                val match = try {
+                    repo.provider(source).search(song.query).songs.firstOrNull { song.matches(it.title, it.artist) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (ticket != generation) return
+                val item = match?.let { streamItem(repo, it) }
+                if (ticket != generation) return
+                if (item != null) {
+                    playMedia(listOf(item), source = "Радио")
+                    return
+                }
+            }
+            notice.value = "У станции нет демо, точную запись найти не удалось"
             return
         }
         val item = androidx.media3.common.MediaItem.Builder()
@@ -603,15 +639,21 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         }
     }
 
+    val youtubePage = MutableStateFlow<String?>(null)
+
     fun playRemoteSong(song: Song, source:String="Медиатека") = task {
         val t = song.track
         val remote = t.remote ?: return@task
+        val ticket = ++generation
         val item =
             streamItem(
                 repo,
                 Remote(remote, t.title, t.artist, t.album, t.art, t.ms, t.genre, t.year, null, emptyList(), t.source),
             )
-        if (item != null) playMedia(listOf(item), source=source) else notice.value = "Не удалось получить аудиопоток"
+        if (ticket != generation) return@task
+        if (item != null) playMedia(listOf(item), source=source)
+        else if (t.source == Sources.YOUTUBE) youtubePage.value = remote
+        else notice.value = "Не удалось получить аудиопоток"
     }
 
     fun playMatch(r: Remote) {
@@ -766,7 +808,9 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 val first = resolve(rows[start])
                 if (ticket != generation) return@task
                 if (first == null) {
-                    notice.value = "Трек недоступен"
+                    val track = rows[start].track
+                    if (track.source == Sources.YOUTUBE && track.remote != null) youtubePage.value = track.remote
+                    else notice.value = "Трек недоступен"
                     return@task
                 }
                 Audio.engine?.configureWave(null, 0)

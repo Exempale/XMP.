@@ -99,6 +99,7 @@ internal fun RadioScreen(
     var error by remember(podcasts) { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     var lookup by remember { mutableStateOf<AirSong?>(null) }
+    var episodeChoices by remember { mutableStateOf<List<Episode>?>(null) }
     var choices by remember { mutableStateOf<List<Remote>?>(null) }
     val library by vm.songs.collectAsState()
     val transfers by vm.transfers.collectAsState()
@@ -125,7 +126,7 @@ internal fun RadioScreen(
     LaunchedEffect(lookup) {
         val song = lookup ?: return@LaunchedEffect
         try {
-            vm.radioHistory(song)
+            vm.radioHistory(song) { episodeChoices = it }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -207,6 +208,26 @@ internal fun RadioScreen(
                 TextButton(onClick = { picker = false }) { Text("Отмена", color = Ink) }
             },
         ) { androidx.compose.material3.DatePicker(state) }
+    }
+    episodeChoices?.let { episodes ->
+        AlertDialog(
+            onDismissRequest = { episodeChoices = null },
+            containerColor = Panel,
+            title = { Text("Выпуск за эту дату пока недоступен") },
+            text = {
+                LazyColumn {
+                    items(episodes, key = { it.id }) { ep ->
+                        RadioRow(ep.name, ep.date + "  ·  " + ep.length, ep.art, id == ep.id && playing, false) {
+                            episodeChoices = null
+                            if (id == ep.id) vm.toggle() else vm.radioPlay(ep)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { episodeChoices = null }) { Text("Закрыть", color = Red) }
+            },
+        )
     }
     choices?.let { rows ->
         AlertDialog(
@@ -292,7 +313,7 @@ internal fun RadioScreen(
                             now?.art,
                             id == LIVE_ID && playing,
                             false,
-                            favorite = now?.let { song -> { vm.radioLike(song) { choices = it } } },
+                            favorite = now?.takeUnless { it.isShow }?.let { song -> { vm.radioLike(song) { choices = it } } },
                             liked = now?.let { vm.radioLiked(it, library) } == true,
                         ) {
                             lookup = null
@@ -385,7 +406,7 @@ internal fun RadioScreen(
                         song.art,
                         id == "stream-medved-track-${song.stationId}" && playing,
                         lookup == song,
-                        favorite = { vm.radioLike(song) { choices = it } },
+                        favorite = if (song.isShow) null else ({ vm.radioLike(song) { choices = it } }),
                         liked = vm.radioLiked(song, library),
                     ) {
                         if (id == "stream-medved-track-${song.stationId}") vm.toggle() else lookup = song
@@ -429,7 +450,7 @@ internal fun RadioScreen(
                         song.art,
                         id == "stream-medved-track-${song.stationId}" && playing,
                         lookup == song,
-                        favorite = { vm.radioLike(song) { choices = it } },
+                        favorite = if (song.isShow) null else ({ vm.radioLike(song) { choices = it } }),
                         liked = vm.radioLiked(song, library),
                     ) {
                         if (id == "stream-medved-track-${song.stationId}") vm.toggle() else lookup = song

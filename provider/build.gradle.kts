@@ -3,4 +3,4 @@ kotlin { jvmToolchain(17) }
 dependencies { implementation(libs.net); implementation(libs.http); implementation(libs.json); implementation(libs.coroutines); testImplementation(libs.test) }
 dependencies { testImplementation(libs.coroutines) }
 
-dependencies { implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.25.0") }
+dependencies { implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1") }

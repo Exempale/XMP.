@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MusicTest {
+    @Test
+    fun queueSeparatesOldErrorsAndCompletedCachesFromRunningWork() {
+        for (state in listOf("Ошибка · YouTube Music: Please sign in", "Нет вариантов · нужна подписка Плюс",
+                "Нет доступных аудиоформатов YouTube Music", "Подключите YouTube Music в профиле")) {
+            val row = DownloadTask("yt-test", state)
+            assertTrue(row.failed)
+            assertFalse(row.active)
+        }
+        for (state in listOf(SPOTIFY_CACHED, "Пауза", "Готово")) {
+            val row = DownloadTask("test", state)
+            assertFalse(row.failed)
+            assertFalse(row.active)
+        }
+        assertTrue(DownloadTask("test", "Ожидание Wi-Fi").active)
+        assertTrue(DownloadTask("test", "В очереди").active)
+        assertEquals("low", youtubeQuality(128))
+        assertEquals("hq", youtubeQuality(null))
+    }
+
     val t = Track("a", "One", "Artist", ms = 50000)
     val s = Song(t, "file", 1L, null, null, null, null, null, 0, 0, null, 0)
 

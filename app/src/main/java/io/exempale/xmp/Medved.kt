@@ -21,6 +21,21 @@ internal data class AirSong(
     val query
         get() = artist.replace('/', ' ') + " " + title
 
+    val isShow: Boolean
+        get() = artist.trim().lowercase() in setOf("radio medved", "medved radio", "радио медведь")
+
+    fun episodesIn(episodes: List<Episode>): List<Episode> {
+        if (!isShow) return emptyList()
+        fun key(s: String) = s.trim().lowercase().removePrefix("medved ").filter { it.isLetterOrDigit() }
+        return episodes.filter { key(it.show).isNotEmpty() && key(it.show) == key(title) }
+    }
+
+    fun episodeOnAirDate(episodes: List<Episode>): Episode? {
+        val date = at?.atZone(MSK)?.format(java.time.format.DateTimeFormatter.ofPattern("dd-MM-yyyy"))
+            ?: return null
+        return episodesIn(episodes).singleOrNull { it.date == date }
+    }
+
     fun matches(name: String, by: String): Boolean {
         fun key(s: String) = s.lowercase().replace('ё', 'е').filter { it.isLetterOrDigit() }
         return key(title).isNotEmpty() &&
@@ -68,7 +83,7 @@ internal fun JsonObject.airSong(): AirSong? {
         field("artist"),
         field("cover").ifEmpty { field("cover_url") }.web(),
         runCatching { Instant.parse(time) }.getOrNull(),
-        field("trackId").ifEmpty { field("id") }.toLongOrNull()?.takeIf { it > 0 },
+        field("trackId").ifEmpty { field("track_id") }.ifEmpty { field("id") }.toLongOrNull()?.takeIf { it > 0 },
     )
 }
 

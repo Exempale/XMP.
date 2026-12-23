@@ -30,7 +30,7 @@ fun publicAudio(raw: String): URI {
     )
     require(
         uri.path.substringAfterLast('.').lowercase() in
-            listOf("mp3", "flac", "m4a", "aac", "wav", "ogg", "opus")
+            listOf("mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "webm")
     )
     return uri
 }
@@ -69,6 +69,25 @@ fun Model.addUrl(raw: String, checksum: String) = task {
         Vault(c, "src-$id").save(raw + "\n" + checksum.lowercase())
         dao.saveTask(DownloadTask(id, "В очереди"))
         enqueue(c, id)
+    }
+}
+
+// Includes unfinished tasks stored by versions through 0.56.
+internal val DownloadTask.failed: Boolean
+    get() = state.startsWith("Ошибка") || state.startsWith("Нет вариантов") ||
+        state.startsWith("Нет доступных аудиоформатов") || state.startsWith("Подключите ")
+
+internal val DownloadTask.active: Boolean
+    get() = !failed && state != "Готово" && state != "Пауза" && state != SPOTIFY_CACHED
+
+internal fun Model.retryFailedDownloads(items: List<DownloadTask>) = task {
+    withContext(Dispatchers.IO) {
+        for (item in items) {
+            if (!item.failed || item.id.startsWith("stream-podcast-")) continue
+            if (dao.transfer(item.id) != item) continue
+            dao.saveTask(item.copy(state = "В очереди", done = 0))
+            enqueue(c, item.id)
+        }
     }
 }
 
@@ -145,7 +164,7 @@ suspend fun enqueueLiked(repo: Repository) {
             (io.exempale.provider.SpotifyBridge.audio == null || prefs.getString("spPremium", null) == "false")) continue
         val id = requireNotNull(trackKey(song.track.source, remote))
         val current = repo.dao.transfer(id)
-        if (current != null && (current.state in setOf("Готово", "Пауза", SPOTIFY_CACHED) || current.state.startsWith("Ошибка"))) continue
+        if (current != null && (current.state in setOf("Готово", "Пауза", SPOTIFY_CACHED) || current.failed)) continue
         if (current == null) repo.dao.saveTask(DownloadTask(id, "В очереди"))
         wm.enqueueUniqueWork(
             "audio-$id",
@@ -160,7 +179,7 @@ suspend fun enqueueLiked(repo: Repository) {
         val parsed = parseTrackKey(task.id) ?: continue
         val track = repo.dao.byRemote(parsed.second, parsed.first)
         val terminal =
-            task.state == "Готово" || task.state == "Ошибка" || task.state.endsWith("подписка Плюс")
+            task.state == "Готово" || task.failed
         val obsolete =
             track == null ||
                 !track.liked ||
@@ -285,7 +304,7 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             gate.lock()
             var file: File? = null
             try {
-                if (dao.transfer(id)?.state == "Пауза") return@withContext Result.success()
+                if (dao.transfer(id)?.active != true) return@withContext Result.success()
                 if (parseTrackKey(id) != null) return@withContext downloadLiked(repo, id)
                 val spec =
                     Vault(c, "src-$id").read()?.split("\n") ?: return@withContext Result.failure()
@@ -415,7 +434,10 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             val c = repo.context
             val dao = repo.dao
             val (source, remote) = parseTrackKey(id) ?: return@withContext Result.failure()
-            val track = dao.byRemote(remote, source) ?: return@withContext Result.failure()
+            val track = dao.byRemote(remote, source) ?: run {
+                dao.dropTask(id)
+                return@withContext Result.failure()
+            }
             if (dao.audio(track.id) != null) { dao.progress(id, "Готово", 0); return@withContext Result.success() }
             val prefs = c.settings.data.first()
             val cap = prefs[intPreferencesKey("dlq")].takeIf { it != 0 }
@@ -455,11 +477,11 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             }
             val api =
                 try {
-                    repo.provider(source)
+                    repo.searchProvider(source)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    dao.progress(id, failure(e), 0)
+                    dao.progress(id, "Ошибка · " + failure(e), 0)
                     return@withContext Result.failure()
                 }
             val dir = stage(c, id).apply { mkdirs() }
@@ -569,10 +591,14 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                         "sc" -> "Нет доступных аудиоформатов SoundCloud"
                         else -> "Нет вариантов · нужна подписка Плюс"
                     }
-                dao.progress(id, reason, 0)
-                return@withContext Result.success()
+                dao.progress(id, "Ошибка · $reason", 0)
+                return@withContext Result.failure()
             }
             val e = last ?: IOException()
+            if (e is IOException && e.message == "wifi") {
+                dao.progress(id, "Ожидание Wi-Fi", 0)
+                return@withContext Result.retry()
+            }
             val retry = io.exempale.provider.transient(e) && runAttemptCount < 3
             dao.progress(id, if (retry) "Повтор · ${failure(e)}" else "Ошибка · ${failure(e)}", 0)
             if (retry) Result.retry() else Result.failure()
@@ -587,16 +613,19 @@ private class Tier(
     val ext: String,
 )
 
+internal fun youtubeQuality(cap: Int?) = when (cap) {
+    128 -> "low"
+    192 -> "nq"
+    else -> "hq"
+}
+
 private fun downloadTiers(source: String, cap: Int?): List<Tier> =
     when (source) {
         "sc" ->
             if (cap == null || cap > 192)
                 listOf(Tier("hq", listOf("mp3"), "MP3", "mp3"), Tier("nq", listOf("aac", "mp3"), "AAC/MP3", "mp3"))
             else listOf(Tier("nq", listOf("aac", "mp3"), "AAC/MP3", "mp3"))
-        "yt" ->
-            if (cap == null || cap > 192)
-                listOf(Tier("hq", listOf("m4a", "opus"), "M4A/Opus", "m4a"), Tier("nq", listOf("m4a", "opus", "mp3"), "M4A/Opus", "m4a"))
-            else listOf(Tier("nq", listOf("m4a", "opus", "mp3"), "M4A/Opus", "m4a"))
+        "yt" -> listOf(Tier(youtubeQuality(cap), listOf("m4a", "opus", "mp3"), "M4A/Opus", "m4a"))
         "sp" -> listOf(Tier("hq", listOf("ogg_vorbis", "mp3"), "OGG", "ogg"))
         else ->
             when (cap) {
