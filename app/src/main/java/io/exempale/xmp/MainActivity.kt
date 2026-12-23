@@ -347,7 +347,7 @@ fun App(vm: Model) {
                 }
             }
             if (modal == "" && !onboard) {
-                if (t != null) Mini(vm, t, p, playing, { vm.artistView.value = null; modal = "player" }, ::toggle, ::like) { vm.selected.value = song }
+                if (t != null) Mini(t, p, playing, { vm.artistView.value = null; modal = "player" }, ::toggle, ::like) { vm.selected.value = song }
                 Tabs(page) { vm.artistView.value = null; page = it }
             }
         }

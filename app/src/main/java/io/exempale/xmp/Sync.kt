@@ -138,7 +138,9 @@ suspend fun Repository.merge(remote: Remote, liked: Boolean): Track =
             old?.copy(
                 remote = remote.id,
                 liked = dao.queued(syncKey(source, remote.id))?.liked ?: liked,
-                art = old.art ?: remote.cover,
+                art = if (source == Sources.YOUTUBE && remote.cover != null &&
+                    old.art?.let { File(it) == File(dir, coverFileName(old, legacy = true)) } == true
+                ) remote.cover else old.art ?: remote.cover,
                 genre = old.genre ?: remote.genre,
                 year = old.year ?: remote.year,
             )

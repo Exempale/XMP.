@@ -275,7 +275,7 @@ fun Home(
 }
 
 @Composable
-fun Mini(vm: Model, t: Track, p: MediaController?, playing: Boolean, open: () -> Unit, toggle: () -> Unit, like: () -> Unit, more: () -> Unit) {
+fun Mini(t: Track, p: MediaController?, playing: Boolean, open: () -> Unit, toggle: () -> Unit, like: () -> Unit, more: () -> Unit) {
     var progress by remember(t.id,p) { mutableFloatStateOf(p?.displayProgress(t.ms) ?: 0f) }
     LaunchedEffect(t.id, t.ms, p) {
         while (p != null) {
@@ -318,7 +318,8 @@ fun Mini(vm: Model, t: Track, p: MediaController?, playing: Boolean, open: () ->
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(track?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    ArtistLinks(vm,track,p,12)
+                    Text(track?.artist.orEmpty(), color = Ink, fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(5.dp))
                     if (t.id == LIVE_ID) Text("● ЭФИР",color=Red,fontSize=10.sp) else Bar(shown.value, 3, false)
                 }

@@ -35,6 +35,11 @@ suspend fun Repository.scheduleArt() {
     )
 }
 
+internal fun coverFileName(track: Track, legacy: Boolean = false): String {
+    val key = java.util.UUID.nameUUIDFromBytes(track.id.toByteArray()).toString()
+    return if (!legacy && track.source == io.exempale.provider.Sources.YOUTUBE) "$key-hd.jpg" else "$key.jpg"
+}
+
 class Covers(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result =
         withContext(Dispatchers.IO) {
@@ -58,7 +63,7 @@ class Covers(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 )
             for ((i, t) in queue.withIndex()) {
                 ensureActive()
-                val url = URL(t.art)
+                val url = URL(io.exempale.provider.youtubeCoverUrl(requireNotNull(t.art)))
                 if (hosts.none { url.host.endsWith(it) }) continue
                 if (inputData.getBoolean("wifi", false)) {
                     val cm =
@@ -101,7 +106,7 @@ class Covers(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     val dest =
                         File(
                             repo.dir,
-                            java.util.UUID.nameUUIDFromBytes(t.id.toByteArray()).toString() + ".jpg",
+                            coverFileName(t),
                         )
                     check(temp.renameTo(dest))
                     repo.db.withTransaction {

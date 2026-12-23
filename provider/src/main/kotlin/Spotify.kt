@@ -416,16 +416,43 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
             .mapNotNull(::parseTrack)
     }
 
+    override suspend fun artistCatalog(id: String): List<Remote> {
+        require(id.matches(Regex("[A-Za-z0-9]+")))
+        val albums = linkedSetOf<String>()
+        var offset = 0
+        do {
+            val response = get("/artists/$id/albums", mapOf(
+                "limit" to "50", "offset" to offset.toString(),
+                "include_groups" to "album,single,compilation,appears_on", "market" to "from_token",
+            ))
+            val entries = response.array("items")
+            if (entries.isEmpty()) break
+            entries.mapNotNullTo(albums) { it.str("id") }
+            offset += entries.size
+        } while (response.str("next") != null)
+        return albums.flatMap { album(it) }.filter { track ->
+            track.performers.any { it.id == id }
+        }.distinctBy { it.id }
+    }
+
     override suspend fun album(id: String): List<Remote> {
         require(id.matches(Regex("[A-Za-z0-9]+")))
         val data = get("/albums/$id", mapOf("market" to "from_token"))
         val title = data.str("name").orEmpty()
-        val year = data.str("release_date")?.takeIf { it.length >= 4 }?.substring(0, 4)?.toIntOrNull()
+        val year = data.str("release_date")?.take(4)?.toIntOrNull()
         val cover = data.array("images").firstOrNull()?.str("url")
-        val artists = data.array("artists").mapNotNull { it.str("name") }.joinToString()
-        return data.array("tracks").mapNotNull { row ->
-            parseTrack(row)?.copy(album = title, year = year, cover = cover, artist = artists)
+        val rows = mutableListOf<Remote>()
+        var page = data.obj("tracks") ?: return emptyList()
+        var offset = 0
+        while (true) {
+            val entries = page.array("items")
+            if (entries.isEmpty()) break
+            rows += entries.mapNotNull { parseTrack(it)?.copy(album = title, year = year, cover = cover, albumId = id) }
+            if (page.str("next") == null) break
+            offset += entries.size
+            page = get("/albums/$id/tracks", mapOf("market" to "from_token", "limit" to "50", "offset" to offset.toString())).jsonObject
         }
+        return rows
     }
 
     private suspend fun topTracks() =

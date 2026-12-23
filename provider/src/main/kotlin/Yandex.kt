@@ -77,6 +77,16 @@ interface MusicProvider {
     suspend fun artist(id: String): ArtistPage
     suspend fun artistTracks(id: String, page: Int = 0): List<Remote> =
         if (page == 0) artist(id).tracks else emptyList()
+    suspend fun artistCatalog(id: String): List<Remote> {
+        val tracks = linkedMapOf<String, Remote>()
+        var page = 0
+        while (true) {
+            val size = tracks.size
+            artistTracks(id, page++).forEach { tracks.putIfAbsent(it.id, it) }
+            if (size == tracks.size) return tracks.values.toList()
+        }
+    }
+
     suspend fun album(id: String): List<Remote>
     suspend fun chart(): List<Remote>
     suspend fun releases(): List<String>

@@ -102,6 +102,36 @@ class YouTubeContracts {
         assertTrue(runCatching { api.entries("") }.exceptionOrNull() is ProviderException)
     }
 
+    @Test
+    fun youtubePromotesSmallCoversAndPreservesAspectRatio() {
+        assertEquals("https://lh3.googleusercontent.com/art=w544-h306-p",
+            youtubeCoverUrl("https://lh3.googleusercontent.com/art=w160-h90-p"))
+        val large = "https://lh3.googleusercontent.com/art=w600-h600-p"
+        assertEquals(large, youtubeCoverUrl(large))
+        val foreign = "https://example.org/art=w60-h60-p"
+        assertEquals(foreign, youtubeCoverUrl(foreign))
+    }
+
+    @Test
+    fun artistCatalogOpensTheSongsPlaylistUsingItsBrowseParams() = runBlocking {
+        val track = """{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"abc123xyz00"},
+            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Track"}]}}}]}}"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            val json = if (body.contains("UCartist")) {
+                """{"musicShelfRenderer":{"contents":[$track],"bottomEndpoint":{
+                    "browseEndpoint":{"browseId":"VLsongs","params":"listParams"}}}}"""
+            } else {
+                assertTrue(body.contains("VLsongs") && body.contains("listParams"))
+                """{"musicPlaylistShelfRenderer":{"contents":[$track,${track.replace("abc123xyz00", "next1234567")}]}}"""
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(json.toResponseBody()).build()
+        }.build()
+        assertEquals(listOf("abc123xyz00", "next1234567"), YouTubeMusic("", client).artistCatalog("UCartist").map { it.id })
+    }
+
     private val response = """
         {"contents":{"musicCardShelfRenderer":{"title":{"runs":[{"text":"Artist","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}]},"subtitle":{"runs":[{"text":"Artist"}]},"contents":[
           {"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"abc123xyz00"},

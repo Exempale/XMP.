@@ -22,6 +22,7 @@ import coil.compose.AsyncImage
 import io.exempale.provider.Album
 import io.exempale.provider.ArtistPage
 import io.exempale.provider.Performer
+import io.exempale.provider.Remote
 import kotlinx.coroutines.CancellationException
 import io.exempale.provider.Sources
 
@@ -79,19 +80,19 @@ fun ArtistScreen(
     related: (Performer) -> Unit,
     back: () -> Unit,
 ) {
-    BackHandler { back() }
     var page by remember { mutableStateOf<ArtistPage?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf("") }
-    var expanded by remember { mutableStateOf(false) }
+    var allTracks by remember(requested) { mutableStateOf(false) }
+    BackHandler { if (allTracks) allTracks = false else back() }
     LaunchedEffect(requested, retry) {
         loading = true
         message = ""
         try {
             // Источник берём у самой карточки артиста: из поиска приходит «его» сервис.
             val source = requested.source.ifBlank { "ya" }
-            val api = vm.repo.provider(source)
+            val api = vm.repo.searchProvider(source)
             val id =
                 requested.id
                     ?: api.search(requested.name)
@@ -114,7 +115,7 @@ fun ArtistScreen(
             val saved = library.filter { it.track.remote != null }.associateBy { it.track.source to it.track.remote }
             page
                 ?.tracks
-                ?.map { saved[it.source to it.id] ?: it.asSong() }
+                ?.map { row -> saved[row.source to row.id]?.preferCatalogCover(row) ?: row.asSong() }
                 .orEmpty()
                 .ifEmpty {
                     library
@@ -122,6 +123,10 @@ fun ArtistScreen(
                         .sortedByDescending { it.countPlayed }
                 }
         }
+    if (allTracks) {
+        ArtistTracksScreen(vm, artist, tracks, library, more) { allTracks = false }
+        return
+    }
     val albums =
         remember(page, tracks) {
             page?.albums.orEmpty().ifEmpty {
@@ -201,45 +206,18 @@ fun ArtistScreen(
                 Text(message, color = Ink)
                 TextButton({ retry++ }) { Text("Повторить", color = Red) }
             }
-        if (tracks.isNotEmpty()) {
+        if (tracks.isNotEmpty() || artist.id != null && !loading) {
             item {
                 Section(
                     if (page?.tracks.isNullOrEmpty()) "В медиатеке" else "Популярные треки",
-                    if (tracks.size <= 5) "" else if (expanded) "Свернуть" else "Показать все",
-                ) {
-                    expanded = !expanded
-                }
+                    "Все треки",
+                ) { allTracks = true }
             }
-            items(if (expanded) tracks else tracks.take(5)) { song ->
-                val t = song.track
-                Row(
-                    Modifier.fillMaxWidth().clickable {
-                        when {
-                            song.path != null -> vm.play(listOf(song), source = "Поиск")
-                            t.remote != null -> vm.playRemoteSong(song, "Поиск")
-                            else -> more(song)
-                        }
-                    },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Art(t, Modifier.size(50.dp).clip(RoundedCornerShape(12.dp)))
-                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                        Text(
-                            t.title,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            t.artist + if (t.ms > 0) " · " + clock(t.ms) else "",
-                            color = Ink,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    HeartButton(t.liked) { vm.toggleSong(song) }
-                    Btn(Icons.Outlined.MoreVert, "Действия") { more(song) }
+            itemsIndexed(tracks.take(5)) { index, song ->
+                ArtistTrackRow(song, { vm.toggleSong(song) }, { more(song) }) {
+                    if (song.path != null || song.track.remote != null)
+                        vm.playPlaylist(tracks.take(5), index, source = "Артист", ordered = true)
+                    else more(song)
                 }
             }
         }
@@ -286,5 +264,82 @@ fun ArtistScreen(
                     }
                 }
             }
+    }
+}
+
+private fun Song.preferCatalogCover(row: Remote): Song =
+    if (row.source == Sources.YOUTUBE && row.cover != null) copy(track = track.copy(art = row.cover)) else this
+
+@Composable
+private fun ArtistTracksScreen(
+    vm: Model,
+    artist: Performer,
+    preview: List<Song>,
+    library: List<Song>,
+    more: (Song) -> Unit,
+    back: () -> Unit,
+) {
+    var remote by remember(artist) { mutableStateOf<List<Remote>?>(null) }
+    var retry by remember(artist) { mutableIntStateOf(0) }
+    var error by remember(artist) { mutableStateOf<String?>(null) }
+    LaunchedEffect(artist, retry) {
+        error = null
+        try {
+            remote = artist.id?.let {
+                vm.repo.searchProvider(artist.source.ifBlank { Sources.YANDEX }).artistCatalog(it)
+            }.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = io.exempale.provider.failure(e)
+        }
+    }
+    val songs = remember(remote, preview, library) {
+        val saved = library.associateBy { it.track.source to it.track.remote }
+        val catalog = remote.orEmpty().map { row ->
+            saved[row.source to row.id]?.preferCatalogCover(row) ?: row.asSong()
+        }
+        (catalog + preview).distinctBy { it.track.id }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Btn(Icons.AutoMirrored.Outlined.ArrowBack, "Назад", action = back)
+            Column(Modifier.padding(8.dp)) {
+                Text("Все треки", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(artist.name, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (remote == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Red)
+        error?.let {
+            Text("Не удалось загрузить каталог. $it", color = Ink)
+            TextButton({ retry++ }) { Text("Повторить", color = Red) }
+        }
+        if (remote != null && songs.isEmpty()) Text("У артиста пока нет доступных треков", color = Ink)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+            itemsIndexed(songs, key = { _, song -> song.track.id }) { index, song ->
+                ArtistTrackRow(song, { vm.toggleSong(song) }, { more(song) }) {
+                    if (song.path != null || song.track.remote != null)
+                        vm.playPlaylist(songs, index, source = "Артист", ordered = true)
+                    else more(song)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistTrackRow(song: Song, like: () -> Unit, more: () -> Unit, play: () -> Unit) {
+    val track = song.track
+    Row(Modifier.fillMaxWidth().clickable(onClick = play), verticalAlignment = Alignment.CenterVertically) {
+        Art(track, Modifier.size(50.dp).clip(RoundedCornerShape(12.dp)))
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            Text(track.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                track.artist + if (track.ms > 0) " · " + clock(track.ms) else "",
+                color = Ink, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        HeartButton(track.liked, like)
+        Btn(Icons.Outlined.MoreVert, "Действия", action = more)
     }
 }

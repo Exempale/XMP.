@@ -793,7 +793,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     private var playlistJob: Job? = null
 
-    fun playPlaylist(rows: List<Song>, start: Int) {
+    fun playPlaylist(rows: List<Song>, start: Int, source: String = "Медиатека", ordered: Boolean = false) {
         if (start !in rows.indices) return
         playlistJob?.cancel()
         val ticket = ++generation
@@ -814,7 +814,11 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                     return@task
                 }
                 Audio.engine?.configureWave(null, 0)
-                Audio.engine?.playbackSource = "Медиатека"
+                Audio.engine?.playbackSource = source
+                if (ordered) {
+                    controller.shuffleModeEnabled = false
+                    controller.repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
+                }
                 controller.setMediaItem(first)
                 controller.prepare()
                 controller.play()

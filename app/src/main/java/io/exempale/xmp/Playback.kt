@@ -186,7 +186,7 @@ fun knownWaveIds(
             .mapNotNull { trackKey(it.source, it.id) }
 
 fun artworkRequest(context: android.content.Context, url: String) =
-    coil.request.ImageRequest.Builder(context).data(url).size(400).crossfade(false).build()
+    coil.request.ImageRequest.Builder(context).data(io.exempale.provider.youtubeCoverUrl(url)).size(400).crossfade(false).build()
 
 suspend fun streamItems(
     repo: Repository,
