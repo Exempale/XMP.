@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 7,
-    "identityHash": "9436943a71819750e8280bb20946e3a9",
+    "identityHash": "6b54002fff4bbdbc2119bbd6359eb30b",
     "entities": [
       {
         "tableName": "Track",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `ms` INTEGER NOT NULL, `art` TEXT, `remote` TEXT, `source` TEXT NOT NULL, `liked` INTEGER NOT NULL, `banned` INTEGER NOT NULL, `genre` TEXT, `year` INTEGER, `addedAt` INTEGER, `mood` INTEGER, `language` TEXT, `vocals` TEXT, `popularity` INTEGER, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `album` TEXT NOT NULL, `ms` INTEGER NOT NULL, `art` TEXT, `remote` TEXT, `source` TEXT NOT NULL DEFAULT 'ya', `liked` INTEGER NOT NULL, `banned` INTEGER NOT NULL, `genre` TEXT, `year` INTEGER, `addedAt` INTEGER, `mood` INTEGER, `language` TEXT, `vocals` TEXT, `popularity` INTEGER, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -52,7 +52,8 @@
             "fieldPath": "source",
             "columnName": "source",
             "affinity": "TEXT",
-            "notNull": true
+            "notNull": true,
+            "defaultValue": "'ya'"
           },
           {
             "fieldPath": "liked",
@@ -589,7 +590,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '9436943a71819750e8280bb20946e3a9')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6b54002fff4bbdbc2119bbd6359eb30b')"
     ]
   }
 }

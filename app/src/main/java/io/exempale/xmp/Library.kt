@@ -24,8 +24,8 @@ data class Track(
     val ms: Long = 0,
     val art: String? = null,
     val remote: String? = null,
-    /** Код сервиса: ya — Яндекс Музыка, sc — SoundCloud, sp — Spotify, yt — YouTube Music. */
-    val source: String = "ya",
+    // defaultValue обязан совпадать с ALTER TABLE в MIGRATION_6_7, иначе Room отклонит схему.
+    @ColumnInfo(defaultValue = "ya") val source: String = "ya",
     val liked: Boolean = false,
     val banned: Boolean = false,
     val genre: String? = null,
