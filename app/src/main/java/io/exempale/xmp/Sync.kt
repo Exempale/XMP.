@@ -27,6 +27,12 @@ fun parseSyncKey(key: String): Pair<String, String> =
         key.substring(0, 2) to key.substring(3)
     else "ya" to key
 
+internal fun confirmedForSource(source: String, sent: List<PendingSyncAction>, ids: Set<String>) =
+    sent.filter {
+        val (actionSource, remote) = parseSyncKey(it.remote)
+        actionSource == source && it.liked == (remote in ids)
+    }
+
 /** mediaId трека в очереди: у Яндекса сохранён исторический префикс yd-, у других — код сервиса. */
 fun trackKey(source: String, remote: String?): String? =
     remote?.let { if (source == "ya") "yd-$it" else "$source-$it" }
@@ -46,9 +52,17 @@ fun parseTrackKey(key: String): Pair<String, String>? {
 
 private val syncGate = Mutex()
 
+internal fun connectedSyncSources(c: Context): List<String> {
+    val p = c.getSharedPreferences("private", 0)
+    return listOf(Sources.YANDEX, Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE).filter { source ->
+        if (source == Sources.YANDEX)
+            p.contains("auth") && !c.getSharedPreferences("account", 0).getBoolean("playOnly", false)
+        else p.getBoolean("svc-$source", false)
+    }
+}
+
 fun schedule(c: Context, periodic: Boolean = false, force: Boolean = false) {
-    if (!c.getSharedPreferences("private", 0).contains("auth")) return
-    if(c.getSharedPreferences("account",0).getBoolean("playOnly",false)) return
+    if (connectedSyncSources(c).isEmpty()) return
     val wm = WorkManager.getInstance(c)
     val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
     if (periodic)
@@ -70,7 +84,7 @@ fun schedule(c: Context, periodic: Boolean = false, force: Boolean = false) {
 // Создание OkHttp и Retrofit на каждый вызов дорого: при очереди загрузок это подвешивало
 // приложение. Провайдер кэшируется по токену и переиспользуется.
 private var cachedProvider: Pair<String, MusicProvider>? = null
-private val cachedServices = mutableMapOf<String, MusicProvider>()
+private val cachedServices = java.util.concurrent.ConcurrentHashMap<String, MusicProvider>()
 
 suspend fun Repository.provider(source: String = "ya"): MusicProvider =
     withContext(Dispatchers.IO) {
@@ -103,6 +117,7 @@ suspend fun Repository.provider(source: String = "ya"): MusicProvider =
 /** Сброс кэша провайдеров после входа, выхода или отключения сервиса. */
 fun resetProviders() {
     cachedServices.clear()
+    cachedProvider = null
 }
 
 suspend fun Repository.merge(remote: Remote, liked: Boolean): Track =
@@ -150,144 +165,153 @@ suspend fun Repository.merge(remote: Remote, liked: Boolean): Track =
         merged
     }
 
-class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
-    override suspend fun doWork(): Result = syncGate.withLock { perform() }
+/** Synchronizes an imported playlist from its stable remote identity. */
+suspend fun Repository.syncPlaylist(api: MusicProvider, uid: String, source: String, ref: CollectionRef): Int {
+    val rows = api.playlist(uid, ref.kind).filter { it.source == source }.distinctBy { it.id }
+    return db.withTransaction {
+        val key = "playlist:$source:${ref.kind}"
+        val stored = dao.pref(key)?.value
+        val title = stored ?: run {
+            val base = Sources.title(source) + " · " + ref.title
+            if (dao.findList(base) == null) base else "$base · ${ref.kind}"
+        }
+        dao.playlist(Playlist(title))
+        dao.pref(UserPreference(key, title))
+        val tracks = rows.map { row ->
+            merge(row, dao.byRemote(row.id, source)?.liked ?: false)
+        }
+        val ids = tracks.map { it.id }.toSet()
+        for (old in dao.ordered(title)) if (old.id !in ids) dao.removeFrom(title, old.id)
+        tracks.forEachIndexed { index, track ->
+            dao.link(PlaylistTrack(title, track.id, index.toLong()))
+        }
+        tracks.size
+    }
+}
 
-    private suspend fun perform(): Result =
+class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
+    override suspend fun doWork(): Result = syncGate.withLock {
         withContext(Dispatchers.IO) {
-            if(applicationContext.getSharedPreferences("account",0).getBoolean("playOnly",false)) return@withContext Result.success()
             val repo = (applicationContext as Xmp).repo
             val dao = repo.dao
-            suspend fun state(s: String) = dao.state(SyncState("sync", s))
-            try {
-                if (Vault(applicationContext).read() == null) {
-                    state("Нет аккаунта")
-                    return@withContext Result.success()
-                }
-                state("Синхронизация")
-                val api = repo.provider()
-                val uid = api.account()
-                // Лайки других сервисов отправляются сразу и покидают очередь без подтверждения.
-                val sent = dao.pending()
-                for ((src, actions) in sent.groupBy { parseSyncKey(it.remote).first }) {
-                    if (src == "ya") continue
-                    val svc = runCatching { repo.provider(src) }.getOrNull() ?: continue
-                    val svcUid = runCatching { svc.account() }.getOrNull() ?: continue
-                    for (action in actions) {
-                        svc.change(svcUid, parseSyncKey(action.remote).second, action.liked)
-                        dao.clearIfUnchanged(action.remote, action.stamp, action.liked)
-                    }
-                }
-                val yaActions = sent.filter { parseSyncKey(it.remote).first == "ya" }
-                if (
-                    applicationContext.getSharedPreferences("account", 0).getString("uid", null) !=
-                        uid
-                )
-                    throw LoginFailure("Аккаунт изменился. Войдите повторно.")
-                val entries = api.entries(uid)
-                val ids = entries.keys
-                val existing = dao.songs().first().mapNotNull { it.track.remote }.toSet()
-                val last =
-                    dao.states().first().find { it.key == "full" }?.status?.toLongOrNull() ?: 0L
-                val full =
-                    inputData.getBoolean("force", false) ||
-                        System.currentTimeMillis() - last > 86400000
-                val targets =
-                    if (full || dao.states().first().none { it.key == "order4" }) ids
-                    else ids - existing
-                val sequence = ids.withIndex().associate { it.value to it.index }
-                val nowOrder = System.currentTimeMillis()
-                var count = 0
-                for (batch in targets.chunked(50)) {
-                    val rows = api.details(batch)
-                    repo.db.withTransaction {
-                        for (row in rows) if (row.id in ids) {
-                            val prior = dao.byRemote(row.id, row.source)
-                            val item = repo.merge(row, true)
-                            if (
-                                (prior == null || prior.addedAt == null || !prior.liked) &&
-                                    dao.audio(item.id) == null
-                            ) {
-                                dao.put(
-                                    item.copy(
-                                        addedAt =
-                                            entries[row.id] ?: nowOrder - (sequence[row.id] ?: 0)
-                                    )
-                                )
-                            }
-                        }
-                    }
-                    count += rows.size
-                    state("Получено $count из ${targets.size}")
-                }
-                if (count == targets.size) dao.state(SyncState("order4", "ok"))
-                val cleanup =
-                    repo.context.settings.data.first()[booleanPreferencesKey("removeUnliked")] ==
-                        true
-                val acknowledged = confirmed(yaActions, ids)
-                val removals = acknowledged.filterNot { it.liked }.map { it.remote }.toSet()
-                val candidates = mutableListOf<String>()
-                repo.db.withTransaction {
-                    for (action in confirmed(yaActions, ids)) dao.clearIfUnchanged(
-                        action.remote,
-                        action.stamp,
-                        action.liked,
-                    )
-                    val dirty = dao.pending().map { it.remote }.toSet()
-                    for (song in dao.songs().first()) {
-                        val t = song.track
-                        val remote = t.remote ?: continue
-                        // Сверка по статусу «понравилось» относится только к Яндексу.
-                        if (t.source != "ya") continue
-                        if (remote !in dirty) {
-                            if (cleanup && remote !in ids && (t.liked || remote in removals))
-                                candidates.add(t.id)
-                            if (t.liked != (remote in ids))
-                                dao.put(
-                                    t.copy(
-                                        liked = remote in ids,
-                                        addedAt =
-                                            if (remote in ids) entries[remote] ?: nowOrder
-                                            else t.addedAt,
-                                    )
-                                )
-                        }
-                    }
-                }
-                for (id in candidates) {
-                    if (withContext(Dispatchers.Main) { Audio.engine?.queued(id) == true }) continue
-                    repo.db.withTransaction {
-                        val current = dao.find(id) ?: return@withTransaction
-                        val audio = dao.audio(id) ?: return@withTransaction
-                        if (current.liked || dao.pref("source:$id")?.value != audio.digest)
-                            return@withTransaction
-                        val f = File(audio.path)
-                        if (f.parentFile == repo.dir && (f.delete() || !f.exists())) {
-                            dao.detach(id)
-                            dao.clearFeatures(id)
-                        }
-                    }
-                }
-                val now = System.currentTimeMillis()
-                dao.state(SyncState("last", now.toString()))
-                if (full && count == targets.size) dao.state(SyncState("full", now.toString()))
-                if (dao.pending().isNotEmpty()) {
-                    state("Ожидание подтверждения изменений")
-                    return@withContext if (runAttemptCount < 3) Result.retry() else Result.success()
-                }
-                repo.scheduleArt()
+            val sources = connectedSyncSources(applicationContext)
+            if (sources.isEmpty()) {
+                dao.state(SyncState("sync", "Нет аккаунтов"))
+                return@withContext Result.success()
+            }
+            val failures = mutableListOf<String>()
+            var retry = false
+            for (source in sources) {
                 try {
-                    enqueueLiked(repo)
+                    dao.state(SyncState("sync", "Синхронизация · " + Sources.title(source)))
+                    synchronize(repo, source)
+                    dao.state(SyncState("sync:$source", "Готово"))
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {}
-                state(if (count < targets.size) "Часть треков недоступна" else "Готово")
-                Result.success()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                state(failure(e))
-                if (transient(e) && runAttemptCount < 3) Result.retry() else Result.failure()
+                } catch (e: Exception) {
+                    val message = Sources.title(source) + " · " + failure(e)
+                    failures += message
+                    dao.state(SyncState("sync:$source", message))
+                    retry = retry || transient(e) || dao.pending().any { parseSyncKey(it.remote).first == source }
+                }
+            }
+            dao.state(SyncState("last", System.currentTimeMillis().toString()))
+            repo.scheduleArt()
+            try { enqueueLiked(repo) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            dao.state(SyncState("sync", failures.joinToString(" · ").ifEmpty { "Готово" }))
+            if (retry && runAttemptCount < 3) Result.retry() else Result.success()
+        }
+    }
+
+    private suspend fun synchronize(repo: Repository, source: String) {
+        val dao = repo.dao
+        val api = repo.provider(source)
+        val uid = api.account()
+        val account = applicationContext.getSharedPreferences("account", 0)
+        val accountKey = if (source == Sources.YANDEX) "uid" else "uid:$source"
+        val previous = account.getString(accountKey, null)
+        if (previous != null && previous != uid)
+            throw LoginFailure("Аккаунт изменился. Подключите прежний аккаунт.")
+        if (previous == null) account.edit().putString(accountKey, uid).apply()
+
+        val sent = dao.pending().filter { parseSyncKey(it.remote).first == source }
+        // Confirm only against the fresh remote snapshot, keeping any newer local changes.
+        var writeError: Exception? = null
+        for (action in sent) {
+            try { api.change(uid, parseSyncKey(action.remote).second, action.liked) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { writeError = e }
+        }
+        val entries = api.entries(uid)
+        if (source !in connectedSyncSources(applicationContext)) return
+        val ids = entries.keys
+        val states = dao.states().first()
+        val fullKey = if (source == Sources.YANDEX) "full" else "full:$source"
+        val last = states.find { it.key == fullKey }?.status?.toLongOrNull() ?: 0L
+        val now = System.currentTimeMillis()
+        val full = inputData.getBoolean("force", false) || now - last > 86400000
+        val existing = dao.songs().first().filter { it.track.source == source }
+            .mapNotNull { it.track.remote }.toSet()
+        val targets = if (full) ids else ids - existing
+        val sequence = ids.withIndex().associate { it.value to it.index }
+        var count = 0
+        for (batch in targets.chunked(50)) {
+            val rows = api.details(batch).filter { it.id in batch && it.source == source }.distinctBy { it.id }
+            repo.db.withTransaction {
+                for (row in rows) {
+                    val prior = dao.byRemote(row.id, source)
+                    val item = repo.merge(row, true)
+                    if ((prior == null || prior.addedAt == null || !prior.liked) && dao.audio(item.id) == null)
+                        dao.put(item.copy(addedAt = entries[row.id] ?: now - (sequence[row.id] ?: 0)))
+                }
+            }
+            count += rows.size
+            dao.state(SyncState("sync", Sources.title(source) + " · $count из ${targets.size}"))
+        }
+        val cleanup = repo.context.settings.data.first()[booleanPreferencesKey("removeUnliked")] == true
+        val acknowledged = confirmedForSource(source, sent, ids)
+        val removals = acknowledged.filterNot { it.liked }.map { parseSyncKey(it.remote).second }.toSet()
+        val candidates = mutableListOf<String>()
+        repo.db.withTransaction {
+            for (action in acknowledged) dao.clearIfUnchanged(action.remote, action.stamp, action.liked)
+            val dirty = dao.pending().map { it.remote }.toSet()
+            for (song in dao.songs().first()) {
+                val t = song.track
+                val remote = t.remote ?: continue
+                if (t.source != source || syncKey(source, remote) in dirty) continue
+                if (cleanup && remote !in ids && (t.liked || remote in removals)) candidates += t.id
+                if (t.liked != (remote in ids))
+                    dao.put(t.copy(liked = remote in ids,
+                        addedAt = if (remote in ids) entries[remote] ?: now else t.addedAt))
             }
         }
+        for (id in candidates) {
+            if (withContext(Dispatchers.Main) { Audio.engine?.queued(id) == true }) continue
+            repo.db.withTransaction {
+                val current = dao.find(id) ?: return@withTransaction
+                val audio = dao.audio(id) ?: return@withTransaction
+                if (current.liked || dao.pref("source:$id")?.value != audio.digest) return@withTransaction
+                val f = File(audio.path)
+                if (f.parentFile == repo.dir && (f.delete() || !f.exists())) {
+                    dao.detach(id)
+                    dao.clearFeatures(id)
+                }
+            }
+        }
+        if (full && count == targets.size) dao.state(SyncState(fullKey, now.toString()))
+        val playlistKey = "playlists:$source"
+        val playlistLast = states.find { it.key == playlistKey }?.status?.toLongOrNull() ?: 0L
+        if (inputData.getBoolean("force", false) || now - playlistLast > 86400000) {
+            val refs = api.playlists(uid)
+            for (ref in refs) {
+                if (source !in connectedSyncSources(applicationContext)) break
+                // The user explicitly imports individual playlists; keep those copies up to date.
+                if (dao.pref("playlist:$source:${ref.kind}") != null) repo.syncPlaylist(api, uid, source, ref)
+            }
+            dao.state(SyncState(playlistKey, now.toString()))
+        }
+        if (dao.pending().any { parseSyncKey(it.remote).first == source })
+            throw writeError ?: ProviderException("Ожидание подтверждения изменений")
+        if (count < targets.size) throw ProviderException("Часть треков недоступна")
+    }
 }

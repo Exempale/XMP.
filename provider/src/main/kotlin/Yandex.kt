@@ -19,6 +19,7 @@ data class Remote(
     val performers: List<Performer> = emptyList(),
     /** Код сервиса-источника: ya, sc, sp, yt. */
     val source: String = Sources.YANDEX,
+    val isrc: String? = null,
 )
 
 data class Album(

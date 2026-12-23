@@ -36,6 +36,8 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
     val pending by remember { vm.dao.unsent() }.collectAsStateWithLifecycle(0)
     val transfers by remember { vm.dao.transfers() }.collectAsStateWithLifecycle(emptyList())
     val connected by vm.authenticated.collectAsStateWithLifecycle()
+    val services by vm.services.collectAsStateWithLifecycle()
+    val anyConnected = connected || services.isNotEmpty()
     val telegram by vm.telegram.state.collectAsStateWithLifecycle()
     val stats =
         remember(all) {
@@ -92,10 +94,10 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                         Box(
                             Modifier.size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (connected || telegram.name != null) Color(0xff64d499) else Ink)
+                                .background(if (anyConnected || telegram.name != null) Color(0xff64d499) else Ink)
                         )
                         Text(
-                            if (connected) status.ifBlank { "Подключено" }
+                            if (anyConnected) status.ifBlank { "Подключено" }
                             else telegram.name?.let { "Telegram · $it" } ?: "Аккаунт не подключён",
                             color = Ink,
                             fontSize = 12.sp,
@@ -105,7 +107,7 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                     }
                 }
                 Btn(Icons.Outlined.Edit, "Редактировать профиль") { editProfile = true }
-                if (connected)
+                if (anyConnected)
                     Btn(Icons.Outlined.Sync, "Обновить", Red) {
                         schedule(vm.c, force = true)
                         vm.notice.value = "Запрошена синхронизация"
@@ -144,7 +146,7 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
             if (accountOpen) {
                 TelegramPanel(vm)
                 ServicesPanel(vm)
-                if (connected) {
+                if (anyConnected) {
                     ProfileSwitch(
                         "Удалять HTTPS-копию при снятии лайка",
                         config[booleanPreferencesKey("removeUnliked")] == true,
@@ -174,16 +176,24 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                             )
                         }
                     }
-                    TextButton({ vm.userLists() }) { Text("Плейлисты Яндекса") }
                     val names by vm.playlists.collectAsStateWithLifecycle()
-                    names.forEach { ref ->
-                        OutlinedButton({ vm.importList(ref) }) { Text("+  " + ref.title) }
+                    val listSource by vm.playlistSource.collectAsStateWithLifecycle()
+                    Text("Плейлисты сервисов", fontWeight = FontWeight.Medium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        itemsIndexed((if (connected) listOf(Sources.YANDEX) else emptyList()) + services.toList()) { _, source ->
+                            FilterChip(listSource == source, { vm.userLists(source) }, { Text(serviceLabel(source)) })
+                        }
                     }
-                    OAuthSettings(vm, connected = true)
-                    TextButton({ logout = true }) {
-                        Icon(Icons.Outlined.Logout, null, tint = Red)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Выйти из аккаунта", color = Red)
+                    names.forEach { ref ->
+                        OutlinedButton({ vm.importList(ref, listSource) }) { Text("+  " + ref.title) }
+                    }
+                    if (connected) {
+                        OAuthSettings(vm, connected = true)
+                        TextButton({ logout = true }) {
+                            Icon(Icons.Outlined.Logout, null, tint = Red)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Выйти из Яндекс Музыки", color = Red)
+                        }
                     }
                 }
             }
@@ -509,6 +519,8 @@ internal fun ServicesPanel(vm: Model) {
     val services by vm.services.collectAsStateWithLifecycle()
     val premium by vm.spotifyPremium.collectAsStateWithLifecycle()
     val connected by vm.authenticated.collectAsStateWithLifecycle()
+    val syncStates by vm.dao.states().collectAsStateWithLifecycle(emptyList())
+    fun status(source: String) = syncStates.find { it.key == "sync:$source" }?.status
     val auth =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
                 result ->
@@ -525,12 +537,12 @@ internal fun ServicesPanel(vm: Model) {
         Text("Музыкальные сервисы", fontSize = 15.sp, fontWeight = FontWeight.Medium)
         ServiceRow(
             Sources.title(Sources.YANDEX),
-            if (connected) "Подключено" else "Не подключено",
+            if (connected) status(Sources.YANDEX) ?: "Подключено" else "Не подключено",
         )
         val scConnected = Sources.SOUNDCLOUD in services
         ServiceRow(
             Sources.title(Sources.SOUNDCLOUD),
-            if (scConnected) "Подключено" else "Не подключено",
+            if (scConnected) status(Sources.SOUNDCLOUD) ?: "Подключено" else "Не подключено",
             { open(Sources.SOUNDCLOUD) },
             if (scConnected) ({ vm.disconnectService(Sources.SOUNDCLOUD) }) else null,
         )
@@ -540,21 +552,30 @@ internal fun ServicesPanel(vm: Model) {
                 !spConnected -> "Не подключено"
                 premium == true -> "Подключено · Premium"
                 premium == false -> "Подключено · без Premium"
-                else -> "Подключено · проверяем подписку…"
+                else -> "Подключено · подписка не определена"
             }
         ServiceRow(
             Sources.title(Sources.SPOTIFY),
-            spStatus,
+            listOfNotNull(spStatus, status(Sources.SPOTIFY)).joinToString(" · "),
             { spotifyPaste = true },
             if (spConnected) ({ vm.disconnectService(Sources.SPOTIFY) }) else null,
         )
         val ytConnected = Sources.YOUTUBE in services
         ServiceRow(
             Sources.title(Sources.YOUTUBE),
-            if (ytConnected) "Подключено" else "Не подключено",
+            if (ytConnected) status(Sources.YOUTUBE) ?: "Подключено" else "Не подключено",
             { open(Sources.YOUTUBE) },
             if (ytConnected) ({ vm.disconnectService(Sources.YOUTUBE) }) else null,
         )
+    }
+    if (Sources.SPOTIFY in services) {
+        TextButton({ vm.checkSpotify() }) { Text("Проверить Spotify Premium") }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            itemsIndexed((if (connected) listOf(Sources.YANDEX) else emptyList()) +
+                services.filter { it != Sources.SPOTIFY }) { _, source ->
+                TextButton({ vm.transferSpotify(source) }) { Text("Перенос в " + serviceLabel(source)) }
+            }
+        }
     }
     if (spotifyPaste) SpotifyPasteDialog(vm) { spotifyPaste = false }
 }
@@ -617,13 +638,17 @@ private fun SpotifyPasteDialog(vm: Model, close: () -> Unit) {
 @Composable
 private fun SpotifyOfferDialog(vm: Model) {
     val offer by vm.spotifyOffer.collectAsStateWithLifecycle()
+    val services by vm.services.collectAsStateWithLifecycle()
+    val connected by vm.authenticated.collectAsStateWithLifecycle()
+    var choose by rememberSaveable { mutableStateOf(false) }
     val auth =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
                 result ->
             val payload = result.data?.getStringExtra("payload")
             if (payload != null) {
-                vm.connectService(Sources.YOUTUBE, payload)
-                vm.transferSpotifyToYtm()
+                val service = result.data?.getStringExtra("service") ?: Sources.YOUTUBE
+                vm.connectService(service, payload, transferAfter = true)
+                vm.dismissSpotifyOffer()
             } else vm.notice.value = "Вход YouTube Music не завершён"
         }
     if (!offer) return
@@ -641,11 +666,23 @@ private fun SpotifyOfferDialog(vm: Model) {
             Column {
                 Button(
                     {
-                        auth.launch(serviceIntent(vm, Sources.YOUTUBE))
+                        if (Sources.YOUTUBE in services) {
+                            vm.dismissSpotifyOffer()
+                            vm.transferSpotify(Sources.YOUTUBE)
+                        } else auth.launch(serviceIntent(vm, Sources.YOUTUBE))
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Ruby),
                 ) { Text("Подключить YouTube Music") }
-                TextButton({ vm.dismissSpotifyOffer() }) { Text("Выбрать другой сервис") }
+                TextButton({ choose = !choose }) { Text("Выбрать другой сервис") }
+                if (choose) {
+                    if (connected) TextButton({ vm.dismissSpotifyOffer(); vm.transferSpotify(Sources.YANDEX) }) { Text("Яндекс Музыка") }
+                    TextButton({
+                        if (Sources.SOUNDCLOUD in services) {
+                            vm.dismissSpotifyOffer()
+                            vm.transferSpotify(Sources.SOUNDCLOUD)
+                        } else auth.launch(serviceIntent(vm, Sources.SOUNDCLOUD))
+                    }) { Text("SoundCloud") }
+                }
                 TextButton({ vm.dismissSpotifyOffer() }) { Text("Позже") }
             }
         },

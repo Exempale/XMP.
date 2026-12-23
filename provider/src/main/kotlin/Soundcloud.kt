@@ -76,8 +76,7 @@ class Soundcloud internal constructor(
         client.newCall(builder.build()).execute().use { r ->
             val body = requireNotNull(r.body).string()
             if (r.code == 401) throw ProviderException("Сессия SoundCloud истекла. Войдите снова.")
-            if (r.code == 403 || r.code == 404) return@use json.parseToJsonElement(body.ifBlank { "{}" })
-            if (!r.isSuccessful) throw ProviderException("SoundCloud · HTTP ${r.code}")
+            if (!r.isSuccessful) throw ProviderException("SoundCloud · HTTP ${r.code}", r.code)
             json.parseToJsonElement(body.ifBlank { "{}" })
         }
     }
@@ -119,6 +118,7 @@ class Soundcloud internal constructor(
                 }
             ),
             SOURCE,
+            publisher?.str("isrc"),
         )
     }
 
@@ -143,14 +143,21 @@ class Soundcloud internal constructor(
     }
 
     /** Коллекция с постраничной выдачей linked_partitioning=1. next_href не содержит client_id. */
-    private suspend fun pages(path: String, params: Map<String, String>, max: Int = 5000): JsonArray {
+    private suspend fun pages(path: String, params: Map<String, String>): JsonArray {
         val all = mutableListOf<JsonElement>()
         var href: String? = path
         var args = params
-        while (href != null && all.size < max) {
+        val seen = mutableSetOf<String>()
+        while (href != null) {
+            if (!seen.add(href)) throw ProviderException("SoundCloud: повтор страницы")
             val page = if (href.startsWith("/")) get(href, args) else call(absolute(href))
-            all += page.array("collection")
-            href = page.str("next_href")?.takeIf { it.substringBefore('?').endsWith(path) }
+            val collection = when (page) {
+                is JsonArray -> page
+                is JsonObject -> page["collection"] as? JsonArray
+                else -> null
+            } ?: throw ProviderException("SoundCloud: неполный ответ коллекции")
+            all.addAll(collection)
+            href = (page as? JsonObject)?.str("next_href")
             args = emptyMap()
         }
         return JsonArray(all)
@@ -158,7 +165,9 @@ class Soundcloud internal constructor(
 
     /** Абсолютный адрес следующей страницы с обязательным client_id. */
     private fun absolute(href: String): Request.Builder {
-        val b = href.toHttpUrl().newBuilder()
+        val url = href.toHttpUrl()
+        require(url.isHttps && url.host == "api-v2.soundcloud.com")
+        val b = url.newBuilder()
         if (b.build().queryParameter("client_id") == null) b.addQueryParameter("client_id", clientId)
         return Request.Builder().url(b.build())
     }
@@ -230,11 +239,11 @@ class Soundcloud internal constructor(
     override suspend fun details(ids: List<String>): List<Remote> =
         ids.chunked(50).flatMap { chunk ->
             val r = get("/tracks", mapOf("ids" to chunk.joinToString(","), "limit" to "50"))
-            r.jsonArray.mapNotNull(::parseTrack)
+            (if (r is JsonArray) r else r.array("collection")).mapNotNull(::parseTrack)
         }
 
     override suspend fun playlists(uid: String): List<CollectionRef> {
-        val rows = get("/me/playlists", mapOf("limit" to "200", "linked_partitioning" to "1")).jsonArray
+        val rows = pages("/me/playlists", mapOf("limit" to "200", "linked_partitioning" to "1"))
         return rows.mapNotNull { p ->
             val id = (p.long("id") ?: p.int("id")?.toLong())?.toString() ?: return@mapNotNull null
             CollectionRef(id, p.str("title") ?: id)
@@ -251,14 +260,17 @@ class Soundcloud internal constructor(
         val offset = (page * 50).toString()
         val tracks = get("/search/tracks", mapOf("q" to text, "limit" to "50", "offset" to offset))
         val users = get("/search/users", mapOf("q" to text, "limit" to "20", "offset" to offset))
-        val albums = runCatching {
+        val albums = try {
             get("/search/albums", mapOf("q" to text, "limit" to "20", "offset" to offset))
-        }.getOrNull() ?: get("/search/playlists", mapOf("q" to text, "limit" to "20", "offset" to offset))
-        val rows = albums.array("collection").ifEmpty { albums.jsonArray }
+        } catch (e: ProviderException) {
+            if (e.statusCode !in setOf(400, 403, 404)) throw e
+            get("/search/playlists", mapOf("q" to text, "limit" to "20", "offset" to offset))
+        }
+        val rows = (if (albums is JsonArray) albums else albums.array("collection"))
             .filter { it.str("kind") == "playlist" }
         return Results(
-            tracks.array("collection").mapNotNull(::parseTrack),
-            users.array("collection").mapNotNull(::parsePerformer),
+            (if (tracks is JsonArray) tracks else tracks.array("collection")).mapNotNull(::parseTrack),
+            (if (users is JsonArray) users else users.array("collection")).mapNotNull(::parsePerformer),
             rows.mapNotNull(::parsePlaylist),
         )
     }
@@ -268,9 +280,9 @@ class Soundcloud internal constructor(
         val user = get("/users/$id")
         val artist = parsePerformer(user) ?: throw ProviderException("Исполнитель не найден")
         val tracks = get("/users/$id/tracks", mapOf("limit" to "20", "linked_partitioning" to "1"))
-            .jsonArray.mapNotNull(::parseTrack)
+            .let { if (it is JsonArray) it else it.array("collection") }.mapNotNull(::parseTrack)
         val albums = get("/users/$id/albums", mapOf("limit" to "20", "linked_partitioning" to "1"))
-            .jsonArray.mapNotNull(::parsePlaylist)
+            .let { if (it is JsonArray) it else it.array("collection") }.mapNotNull(::parsePlaylist)
         return ArtistPage(artist, tracks, albums, emptyList())
     }
 
@@ -279,7 +291,7 @@ class Soundcloud internal constructor(
         val rows = get(
             "/users/$id/tracks",
             mapOf("limit" to "50", "offset" to (page * 50).toString(), "linked_partitioning" to "1"),
-        ).jsonArray
+        ).let { if (it is JsonArray) it else it.array("collection") }
         return rows.mapNotNull(::parseTrack)
     }
 
@@ -299,9 +311,13 @@ class Soundcloud internal constructor(
 
     override suspend fun releases() = emptyList<String>()
 
-    override suspend fun stations() = emptyList<Station>()
+    override suspend fun stations() = listOf(Station("chart", "Популярное"), Station("personal", "Для вас"))
 
-    override suspend fun station(id: String) = emptyList<Remote>()
+    override suspend fun station(id: String) = when (id) {
+        "chart" -> chart()
+        "personal" -> wave()
+        else -> emptyList()
+    }
 
     /** Персональная подборка: родственные треки к свежей истории прослушивания. */
     override suspend fun wave(after: String?): List<Remote> {
@@ -309,7 +325,10 @@ class Soundcloud internal constructor(
             get("/me/play-history/tracks", mapOf("limit" to "10", "linked_partitioning" to "1"))
                 .array("collection").mapNotNull { it.obj("track") }
         }.getOrDefault(emptyList())
-        val liked = seeds.ifEmpty { pages("/me/likes/tracks", mapOf("limit" to "10")).take(10) }
+        val liked = seeds.ifEmpty {
+            get("/me/likes/tracks", mapOf("limit" to "10", "linked_partitioning" to "1"))
+                .array("collection").mapNotNull { it.obj("track") }
+        }
         val seen = mutableSetOf<String>()
         val out = mutableListOf<Remote>()
         for (seed in liked.take(5)) {
@@ -323,7 +342,7 @@ class Soundcloud internal constructor(
             for (t in related) parseTrack(t)?.let { if (it.id !in seen) { seen += it.id; out += it } }
             if (out.size >= 50) break
         }
-        return out.distinctBy { it.id }.take(50)
+        return out.distinctBy { it.id }.take(50).ifEmpty { chart() }
     }
 
     override suspend fun similar(id: String): List<Remote> {
@@ -334,4 +353,4 @@ class Soundcloud internal constructor(
 }
 
 /** Базовая ошибка провайдера с готовым сообщением для интерфейса. */
-class ProviderException(message: String) : Exception(message)
+class ProviderException(message: String, val statusCode: Int? = null) : Exception(message)

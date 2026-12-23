@@ -230,7 +230,16 @@ interface Library {
 
     @Upsert suspend fun album(a: Album)
 
-    @Query("SELECT DISTINCT id FROM PlaybackHistory WHERE id LIKE 'yd-%' UNION SELECT 'yd-' || remoteId FROM PlaybackHistory WHERE remoteId IS NOT NULL")
+    @Query("""
+        SELECT DISTINCT CASE
+            WHEN id LIKE 'ym-%' THEN 'yd-' || SUBSTR(id,4)
+            WHEN id LIKE 'yd-%' OR id LIKE 'sc-%' OR id LIKE 'sp-%' OR id LIKE 'yt-%' THEN id
+            WHEN remoteId IS NOT NULL THEN 'yd-' || remoteId
+            ELSE id END
+        FROM PlaybackHistory
+        WHERE remoteId IS NOT NULL OR id LIKE 'ym-%' OR id LIKE 'yd-%'
+            OR id LIKE 'sc-%' OR id LIKE 'sp-%' OR id LIKE 'yt-%'
+    """)
     suspend fun playedRemoteIds(): List<String>
 
     @Upsert suspend fun log(h: PlaybackHistory)

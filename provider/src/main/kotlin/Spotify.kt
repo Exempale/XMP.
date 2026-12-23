@@ -4,6 +4,12 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.add
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -87,7 +93,9 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
                         .build()
                 client.newCall(request).execute().use { r ->
                     if (!r.isSuccessful) return@use
-                    val data = json.parseToJsonElement(requireNotNull(r.body).string()).jsonObject
+                    val data = runCatching { json.parseToJsonElement(requireNotNull(r.body).string()).jsonObject }.getOrNull()
+                        ?: return@use
+                    if (data.bool("isAnonymous") == true) return@use
                     token = data.str("accessToken") ?: return@use
                     until = data.long("accessTokenExpirationTimestamp") ?: now + 3_000_000
                 }
@@ -127,7 +135,7 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
                                 runCatching {
                                     json.parseToJsonElement(body).jsonObject["error"]?.jsonObject?.str("message")
                                 }.getOrNull()
-                            error = ProviderException(reason ?: "Spotify · HTTP ${r.code}")
+                            error = ProviderException(reason ?: "Spotify · HTTP ${r.code}", r.code)
                         }
                         else -> result = json.parseToJsonElement(body.ifBlank { "{}" })
                     }
@@ -140,15 +148,51 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         }
 
     private suspend fun get(path: String, params: Map<String, String> = emptyMap()) = call { b ->
+        b.addPathSegments(path.trimStart('/'))
         params.forEach { (k, v) -> b.addQueryParameter(k, v) }
         Request.Builder().url(b.build()).get()
     }
 
-    private suspend fun send(method: String, path: String, params: Map<String, String>) = call { b ->
+    private suspend fun send(method: String, path: String, params: Map<String, String> = emptyMap(), payload: String = "{}") = call { b ->
+        b.addPathSegments(path.trimStart('/'))
         params.forEach { (k, v) -> b.addQueryParameter(k, v) }
-        val body = "{}".toRequestBody("application/json".toMediaType())
-        if (method == "PUT") Request.Builder().url(b.build()).put(body)
-        else Request.Builder().url(b.build()).delete()
+        val body = payload.toRequestBody("application/json".toMediaType())
+        Request.Builder().url(b.build()).method(method, body)
+    }
+
+    suspend fun startPlayback(ids: List<String>) {
+        require(ids.isNotEmpty() && ids.all { it.matches(Regex("[A-Za-z0-9]+")) })
+        val body = buildJsonObject {
+            putJsonArray("uris") { ids.take(50).forEach { add("spotify:track:$it") } }
+        }
+        send("PUT", "/me/player/play", payload = body.toString())
+    }
+
+    suspend fun addToQueue(id: String) {
+        require(id.matches(Regex("[A-Za-z0-9]+")))
+        send("POST", "/me/player/queue", mapOf("uri" to "spotify:track:$id"))
+    }
+
+    private val offlineMutex = Mutex()
+    /** Creates or reuses the user's private playlist for offline use in Spotify. */
+    suspend fun offlinePlaylist(id: String): String = offlineMutex.withLock {
+        require(id.matches(Regex("[A-Za-z0-9]+")))
+        val uid = account()
+        val title = "XMP · Offline"
+        val playlistId = playlists(uid).filter { it.title == title }.firstOrNull { ref ->
+            val info = get("/playlists/${ref.kind}")
+            info.obj("owner")?.str("id") == uid && info.bool("public") == false && info.str("description") == "XMP"
+        }?.kind ?: send("POST", "/me/playlists", payload = buildJsonObject {
+                put("name", title)
+                put("description", "XMP")
+                put("public", false)
+            }.toString()).str("id")
+            ?: throw ProviderException("Spotify не создал плейлист")
+        if (playlist(uid, playlistId).none { it.id == id })
+            send("POST", "/playlists/$playlistId/items", payload = buildJsonObject {
+                putJsonArray("uris") { add("spotify:track:$id") }
+            }.toString())
+        playlistId
     }
 
     private fun parseTrack(t: JsonElement): Remote? {
@@ -172,6 +216,7 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
                 Performer(a.str("id"), a.str("name") ?: return@mapNotNull null, null, SOURCE)
             },
             SOURCE,
+            t.obj("external_ids")?.str("isrc"),
         )
     }
 
@@ -195,7 +240,7 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
 
     /**
      * Определение Premium без поля product: для аккаунтов Free эфемерный плеер отвечает
-     * 403 PREMIUM_REQUIRED, Premium-аккаунт получает обычный ответ (даже без активных устройств).
+     * 403 PREMIUM_REQUIRED подтверждает отсутствие подписки; обычный ответ не доказывает Premium.
      */
     suspend fun premium(): Boolean? {
         product()?.let { return it == "premium" }
@@ -207,7 +252,7 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
                     .build()
             client.newCall(request).execute().use { r ->
                 if (r.isSuccessful) {
-                    true
+                    null
                 } else {
                     val body = requireNotNull(r.body).string()
                     val reason =
@@ -241,6 +286,8 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         return listOf(stream)
     }
 
+    private val savedDetails = java.util.concurrent.ConcurrentHashMap<String, Remote>()
+
     override suspend fun entries(uid: String): Map<String, Long?> {
         val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT)
         format.timeZone = TimeZone.getTimeZone("UTC")
@@ -248,32 +295,39 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         var offset = 0
         while (true) {
             val page = get("/me/tracks", mapOf("limit" to "50", "offset" to offset.toString()))
-            val rows = page.array("items")
+            val rows = (page as? JsonObject)?.get("items") as? kotlinx.serialization.json.JsonArray
+                ?: throw ProviderException("Spotify: неполный ответ коллекции")
             if (rows.isEmpty()) break
             for (row in rows) {
                 val track = row.obj("track") ?: continue
                 val id = track.str("id") ?: continue
+                parseTrack(track)?.let { savedDetails[id] = it }
                 val at = row.str("added_at")?.let { t ->
                     runCatching { format.parse(t)?.time }.getOrNull()
                 }
                 out[id] = at
             }
-            offset += 50
-            if (rows.size < 50 || offset >= 2000) break
+            offset += rows.size
+            if (page.str("next") == null) break
         }
         return out
     }
 
     override suspend fun change(uid: String, id: String, value: Boolean) {
         require(id.matches(Regex("[A-Za-z0-9]+")))
-        if (value) send("PUT", "/me/tracks", mapOf("ids" to id))
-        else send("DELETE", "/me/tracks", mapOf("ids" to id))
+        val method = if (value) "PUT" else "DELETE"
+        try {
+            send(method, "/me/library", mapOf("uris" to "spotify:track:$id"))
+        } catch (e: ProviderException) {
+            if (e.statusCode !in setOf(404, 405)) throw e
+            send(method, "/me/tracks", mapOf("ids" to id))
+        }
     }
 
     override suspend fun details(ids: List<String>): List<Remote> =
-        ids.chunked(50).flatMap { chunk ->
-            val r = get("/tracks", mapOf("ids" to chunk.joinToString(",")))
-            r.array("tracks").mapNotNull(::parseTrack)
+        ids.distinct().mapNotNull { id ->
+            require(id.matches(Regex("[A-Za-z0-9]+")))
+            savedDetails[id] ?: parseTrack(get("/tracks/$id"))
         }
 
     override suspend fun playlists(uid: String): List<CollectionRef> {
@@ -281,7 +335,8 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         var offset = 0
         while (true) {
             val page = get("/me/playlists", mapOf("limit" to "50", "offset" to offset.toString()))
-            val rows = page.array("items")
+            val rows = (page as? JsonObject)?.get("items") as? kotlinx.serialization.json.JsonArray
+                ?: throw ProviderException("Spotify: неполный ответ коллекции")
             if (rows.isEmpty()) break
             for (row in rows) {
                 val id = row.str("id") ?: continue
@@ -290,8 +345,8 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
                 val own = row.obj("owner")?.str("id") == uid || row.bool("collaborative") == true
                 if (own) out += CollectionRef(id, name)
             }
-            offset += 50
-            if (rows.size < 50) break
+            offset += rows.size
+            if (page.str("next") == null) break
         }
         return out
     }
@@ -301,26 +356,30 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         val out = mutableListOf<Remote>()
         var offset = 0
         while (true) {
-            val page =
-                get("/playlists/$kind/tracks", mapOf("limit" to "100", "offset" to offset.toString()))
-            val rows = page.array("items")
+            val params = mapOf("limit" to "50", "offset" to offset.toString())
+            val page = try { get("/playlists/$kind/items", params) } catch (e: ProviderException) {
+                if (e.statusCode !in setOf(404, 405)) throw e
+                get("/playlists/$kind/tracks", params)
+            }
+            val rows = (page as? JsonObject)?.get("items") as? kotlinx.serialization.json.JsonArray
+                ?: throw ProviderException("Spotify: неполный ответ коллекции")
             if (rows.isEmpty()) break
-            rows.mapNotNull { it.obj("track")?.let(::parseTrack) }.forEach { out += it }
-            offset += 100
-            if (rows.size < 100 || offset >= 1000) break
+            rows.mapNotNull { (it.obj("item") ?: it.obj("track"))?.let(::parseTrack) }.forEach { out += it }
+            offset += rows.size
+            if (page.str("next") == null) break
         }
         return out
     }
 
     override suspend fun search(text: String, page: Int): Results {
-        val offset = (page * 50).toString()
+        val offset = (page * 10).toString()
         val r =
             get(
                 "/search",
                 mapOf(
                     "q" to text,
                     "type" to "track,artist,album",
-                    "limit" to "50",
+                    "limit" to "10",
                     "offset" to offset,
                 ),
             )
@@ -369,15 +428,48 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         }
     }
 
-    override suspend fun chart() = emptyList<Remote>()
+    private suspend fun topTracks() =
+        get("/me/top/tracks", mapOf("limit" to "20", "time_range" to "short_term"))
+            .array("items").mapNotNull(::parseTrack)
 
-    override suspend fun releases() = emptyList<String>()
+    private suspend fun recentlyPlayed() =
+        get("/me/player/recently-played", mapOf("limit" to "20"))
+            .array("items").mapNotNull { it.obj("track")?.let(::parseTrack) }
 
-    override suspend fun stations() = emptyList<Station>()
+    private suspend fun optionalTracks(load: suspend () -> List<Remote>): List<Remote> =
+        try { load() } catch (e: CancellationException) { throw e } catch (_: ProviderException) { emptyList() }
 
-    override suspend fun station(id: String) = emptyList<Remote>()
+    override suspend fun chart() = optionalTracks { topTracks() }.ifEmpty { recentlyPlayed() }
 
-    override suspend fun wave(after: String?) = emptyList<Remote>()
+    override suspend fun releases() = get("/browse/new-releases", mapOf("limit" to "20"))
+        .obj("albums")?.array("items").orEmpty().mapNotNull { it.str("id") }
 
-    override suspend fun similar(id: String) = emptyList<Remote>()
+    override suspend fun stations() = listOf(Station("top", "Любимые исполнители"), Station("recent", "Недавние прослушивания"))
+
+    override suspend fun station(id: String) = when (id) {
+        "top" -> topTracks()
+        "recent" -> recentlyPlayed()
+        else -> emptyList()
+    }
+
+    override suspend fun wave(after: String?): List<Remote> {
+        val seeds = (optionalTracks { topTracks() } + optionalTracks { recentlyPlayed() })
+            .distinctBy { it.id }.ifEmpty {
+                details(entries(account()).keys.take(5))
+            }
+        val artists = seeds.flatMap { it.performers }.filter { it.id != null }.distinctBy { it.id }.take(5)
+        val rows = artists.flatMap { artist ->
+            optionalTracks { artistTracks(requireNotNull(artist.id)) }
+                .ifEmpty { optionalTracks { search(artist.name, 0).songs } }
+        }
+        return (rows + seeds).distinctBy { it.id }.filter { it.id != after }.take(50)
+    }
+
+    override suspend fun similar(id: String): List<Remote> {
+        val seed = details(listOf(id)).firstOrNull() ?: return emptyList()
+        return seed.performers.filter { it.id != null }.distinctBy { it.id }.take(4).flatMap { artist ->
+            optionalTracks { artistTracks(requireNotNull(artist.id)) }
+                .ifEmpty { optionalTracks { search(artist.name, 0).songs } }
+        }.distinctBy { it.id }.filter { it.id != id }.take(50)
+    }
 }

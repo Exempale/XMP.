@@ -61,6 +61,7 @@ class Login(val client: String) {
 fun failure(e: Throwable): String =
     when (e) {
         is LoginFailure -> e.reason
+        is ProviderException -> e.message ?: "Ошибка музыкального сервиса"
         is retrofit2.HttpException ->
             when (e.code()) {
                 401 -> "Срок доступа истёк или токен неверен. Войдите снова."
@@ -74,7 +75,8 @@ fun failure(e: Throwable): String =
     }
 
 fun transient(e: Throwable) =
-    e is java.io.IOException || e is retrofit2.HttpException && (e.code() == 429 || e.code() >= 500)
+    e is java.io.IOException || e is retrofit2.HttpException && (e.code() == 429 || e.code() >= 500) ||
+        e is ProviderException && (e.statusCode == 429 || (e.statusCode ?: 0) >= 500)
 
 fun yandexIdentity(token:String):String {
     val request=Request.Builder().url("https://login.yandex.ru/info?format=json")

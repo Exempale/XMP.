@@ -100,9 +100,11 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             sessionConnected.value = false
             resetProviders()
             val w = androidx.work.WorkManager.getInstance(c)
-            w.cancelUniqueWork("likes")
-            w.cancelUniqueWork("period")
-            dao.state(SyncState("sync", "Нет аккаунта"))
+            if (connectedSyncSources(c).isEmpty()) {
+                w.cancelUniqueWork("likes")
+                w.cancelUniqueWork("period")
+                dao.state(SyncState("sync", "Нет аккаунтов"))
+            } else schedule(c, periodic = true, force = true)
         }
     }
 
@@ -113,7 +115,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     private fun privatePrefs() = repo.context.getSharedPreferences("private", 0)
 
     val services = MutableStateFlow(emptySet<String>())
-    val spotifyPremium = MutableStateFlow<Boolean?>(null)
+    val spotifyPremium = MutableStateFlow(privatePrefs().getString("spPremium", null)?.toBooleanStrictOrNull())
     val spotifyOffer = MutableStateFlow(false)
     val transfer =
         MutableStateFlow<TransferState?>(null)
@@ -133,37 +135,34 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     /** payload: SoundCloud — "clientId\ntoken", Spotify — sp_dc, YouTube Music — cookie. */
-    fun connectService(service: String, payload: String) = task {
+    fun connectService(service: String, payload: String, transferAfter: Boolean = false) = task {
         withContext(Dispatchers.IO) {
-            when (service) {
+            val api: MusicProvider = when (service) {
                 Sources.SOUNDCLOUD -> {
-                    if (payload.split('\n').firstOrNull()?.isNotBlank() != true)
-                        throw LoginFailure("Не найден client_id SoundCloud")
-                    Vault(c, service).save(payload)
+                    val parts = payload.split('\n', limit = 2)
+                    if (parts.firstOrNull().isNullOrBlank() || parts.getOrNull(1).isNullOrBlank())
+                        throw LoginFailure("Не найден токен SoundCloud")
+                    Soundcloud(parts[0], parts[1])
                 }
-                Sources.SPOTIFY -> {
-                    if (payload.isBlank()) throw LoginFailure("Cookie не найден")
-                    Vault(c, service).save(payload.trim())
-                }
-                Sources.YOUTUBE -> {
-                    if (payload.isBlank()) throw LoginFailure("Cookie не найден")
-                    Vault(c, service).save(payload.trim())
-                }
+                Sources.SPOTIFY -> Spotify(payload.trim())
+                Sources.YOUTUBE -> YouTubeMusic(payload.trim())
                 else -> return@withContext
             }
-            // Флаг хранится отдельно от шифротекста Vault (они в одном prefs-файле).
+            val uid = api.account()
+            val account = c.getSharedPreferences("account", 0)
+            val previous = account.getString("uid:$service", null)
+            if (previous != null && previous != uid) throw LoginFailure("Медиатека связана с другим аккаунтом")
+            if (service == Sources.YOUTUBE) api.entries(uid)
+            account.edit().putString("uid:$service", uid).apply()
+            Vault(c, service).save(payload.trim())
             privatePrefs().edit().putBoolean("svc-$service", true).apply()
             resetProviders()
             refreshServices()
         }
         notice.value = Sources.title(service) + " · подключено"
-        when (service) {
-            Sources.SPOTIFY -> checkSpotify()
-            else -> task {
-                withContext(Dispatchers.IO) { repo.provider(service).account() }
-                notice.value = Sources.title(service) + " · профиль подтверждён"
-            }
-        }
+        schedule(c, periodic = true, force = true)
+        if (service == Sources.SPOTIFY) checkSpotify()
+        if (transferAfter) transferSpotify(service)
     }
 
     fun disconnectService(service: String) = task {
@@ -200,18 +199,21 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     /** Перенос коллекции Spotify в XMP через YouTube Music (сопоставление записей). */
-    fun transferSpotifyToYtm() = task {
+    fun transferSpotifyToYtm() = transferSpotify(Sources.YOUTUBE)
+
+    fun transferSpotify(destination: String) = task {
         if (transfer.value != null) return@task
+        require(destination in setOf(Sources.YANDEX, Sources.SOUNDCLOUD, Sources.YOUTUBE))
+        transfer.value = TransferState(0, 0, 0, "Подготовка")
+        try {
         withContext(Dispatchers.IO) {
             val sp = repo.provider(Sources.SPOTIFY)
-            val yt = repo.provider(Sources.YOUTUBE)
+            val yt = repo.provider(destination)
             val spUid = sp.account()
             yt.account()
 
             suspend fun matchOne(origin: Remote): Remote? {
-                val hits =
-                    runCatching { yt.search(TrackMatch.query(origin), 0).songs }
-                        .getOrDefault(emptyList())
+                val hits = yt.search(TrackMatch.query(origin), 0).songs
                 return TrackMatch.best(origin, hits)
             }
 
@@ -227,7 +229,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 if (found != null) {
                     matched++
                     repo.db.withTransaction {
-                        dao.queue(PendingSyncAction(syncKey(Sources.YOUTUBE, found.id), true))
+                        dao.queue(PendingSyncAction(syncKey(destination, found.id), true))
                         repo.merge(found, true)
                     }
                 }
@@ -237,21 +239,24 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             for (ref in refs) {
                 transfer.value = TransferState(done, total, matched, "Плейлист · ${ref.title}")
                 runCatching {
-                    val target = "Spotify · ${ref.title}"
+                    val target = "Spotify · ${ref.title} · ${Sources.title(destination)}"
                     dao.playlist(Playlist(target))
                     for (row in sp.playlist(spUid, ref.kind)) {
                         val found = matchOne(row) ?: continue
-                        val t = repo.merge(found, false)
+                        val t = repo.merge(found, dao.byRemote(found.id, found.source)?.liked ?: false)
                         repo.add(target, t.id)
                     }
-                }.onFailure { if (it is CancellationException) throw it }
+                }.getOrThrow()
                 done++
             }
             repo.scheduleArt()
             schedule(c)
             notice.value = "Перенос завершён · совпало $matched из ${likedRows.size}"
         }
-        transfer.value = null
+        } finally {
+            schedule(c)
+            transfer.value = null
+        }
     }
 
     val selected = MutableStateFlow<Song?>(null)
@@ -321,23 +326,23 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         schedule(c)
     }
 
+    val playlistSource = MutableStateFlow(Sources.YANDEX)
+
     fun userLists(source: String = Sources.YANDEX) = task {
+        playlistSource.value = source
+        playlists.value = emptyList()
         val api = repo.provider(source)
-        playlists.value = api.playlists(api.account())
+        val rows = api.playlists(api.account())
+        if (playlistSource.value != source) return@task
+        playlists.value = rows
         if (playlists.value.isEmpty()) notice.value = "Нет плейлистов"
     }
 
     fun importList(ref: CollectionRef, source: String = Sources.YANDEX) = task {
         val api = repo.provider(source)
-        val rows = api.playlist(api.account(), ref.kind)
-        for (batch in rows.chunked(50)) repo.db.withTransaction {
-            for (row in batch) {
-                val t = repo.merge(row, dao.byRemote(row.id, row.source)?.liked ?: false)
-                repo.add(Sources.title(source) + " · " + ref.title, t.id)
-            }
-        }
+        val count = repo.syncPlaylist(api, api.account(), source, ref)
         repo.scheduleArt()
-        notice.value = "В плейлисте · ${rows.size}"
+        notice.value = "В плейлисте · $count"
     }
 
     val updater = ReleaseUpdater(repo.context,viewModelScope)
@@ -594,8 +599,52 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         }
     }
 
+    private fun openSpotify(kind: String, id: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:$kind:$id"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { c.startActivity(intent) }
+        catch (_: ActivityNotFoundException) {
+            c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/$kind/$id"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    private suspend fun spotifyPlayback(ids: List<String>) {
+        if (ids.isEmpty()) { notice.value = "Spotify: нет доступных треков"; return }
+        generation++
+        playlistJob?.cancel()
+        controller.value?.pause()
+        Audio.engine?.configureWave(null, 0)
+        val api = repo.provider(Sources.SPOTIFY) as Spotify
+        try {
+            api.startPlayback(ids)
+            notice.value = "Воспроизведение через Spotify Connect"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            openSpotify("track", ids.first())
+            notice.value = "Spotify · " + failure(e)
+        }
+    }
+
+    fun spotifyQueue(id: String) = task {
+        (repo.provider(Sources.SPOTIFY) as Spotify).addToQueue(id)
+        notice.value = "Добавлено в очередь Spotify"
+    }
+
+    fun spotifyOffline(id: String) = task {
+        val api = repo.provider(Sources.SPOTIFY) as Spotify
+        val playlist = api.offlinePlaylist(id)
+        openSpotify("playlist", playlist)
+        notice.value = "В Spotify включите загрузку плейлиста XMP · Offline"
+    }
+
     fun playRemoteSong(song: Song, source:String="Медиатека") = task {
         val t = song.track
+        if (t.source == Sources.SPOTIFY && t.remote != null && SpotifyBridge.audio == null) {
+            spotifyPlayback(listOf(t.remote))
+            return@task
+        }
         val remote = t.remote ?: return@task
         val item =
             streamItem(
@@ -642,6 +691,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             task { device.value = withContext(Dispatchers.IO) { deviceSongs(c) } }
         analyzeLater(c)
         schedule(c, true)
+        if (Sources.SPOTIFY in services.value) checkSpotify()
         viewModelScope.launch {
             connected.drop(1).collect {
                 if (it) {
@@ -669,7 +719,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 throw e
             } catch (e: Exception) {
                 notice.value =
-                    if (e is LoginFailure || e.javaClass.simpleName == "HttpException") failure(e)
+                    if (e is LoginFailure || e is ProviderException || e.javaClass.simpleName == "HttpException") failure(e)
                     else "Ошибка · " + e.javaClass.simpleName
             }
         }
@@ -705,6 +755,11 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     fun seededWave(tracks:List<Song>, title:String) {
         if(tracks.isEmpty()) return
+        val first = tracks.first().track
+        if (first.source == Sources.SPOTIFY && first.remote != null && SpotifyBridge.audio == null) {
+            task { spotifyPlayback(repo.provider(Sources.SPOTIFY).similar(first.remote).map { it.id }) }
+            return
+        }
         val ticket=++generation
         ready {
             if(ticket==generation){
@@ -715,6 +770,10 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     fun artistWave(artist: Performer) {
+        if (artist.source == Sources.SPOTIFY && artist.id != null && SpotifyBridge.audio == null) {
+            task { spotifyPlayback(repo.provider(Sources.SPOTIFY).artistTracks(requireNotNull(artist.id)).map { it.id }) }
+            return
+        }
         val current = ++generation
         ready {
             if (current == generation) Audio.engine?.startWave(profile.value.copy(mode = "ONLINE"), -1, artist)
@@ -729,6 +788,15 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     fun wave(mix: Int, chosen: Profile = profile.value) {
+        if (chosen.source == Sources.SPOTIFY && chosen.mode != "OFFLINE" && SpotifyBridge.audio == null) {
+            task {
+                val api = repo.provider(Sources.SPOTIFY)
+                val seed = indexed.value.firstOrNull { it.track.source == Sources.SPOTIFY && it.track.liked }?.track?.remote
+                val rows = if (mix == 1 && seed != null) api.similar(seed) else api.wave()
+                spotifyPlayback(discovery(rows, indexed.value, chosen).map { it.id })
+            }
+            return
+        }
         val current = ++generation
         ready {
             if (generation == current) { Audio.engine?.namedProfile=profiles.value.entries.firstOrNull { it.value==chosen }?.key; Audio.engine?.startWave(chosen, mix) }
@@ -741,6 +809,11 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     private var playlistJob: Job? = null
 
     fun playPlaylist(rows: List<Song>, start: Int) {
+        val firstSong = rows.getOrNull(start) ?: return
+        if (firstSong.path == null && firstSong.track.source == Sources.SPOTIFY && SpotifyBridge.audio == null) {
+            task { spotifyPlayback(rows.drop(start).filter { it.track.source == Sources.SPOTIFY }.mapNotNull { it.track.remote }) }
+            return
+        }
         playlistJob?.cancel()
         val ticket = ++generation
         ready { controller ->

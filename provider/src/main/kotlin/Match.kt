@@ -28,6 +28,10 @@ object TrackMatch {
 
     /** Оценка соответствия записи кандидату: 1.0 — полное совпадение, < ~0.6 — не то. */
     fun score(origin: Remote, candidate: Remote): Double {
+        val originCode = origin.isrc?.trim()?.takeIf { it.isNotEmpty() }
+        val candidateCode = candidate.isrc?.trim()?.takeIf { it.isNotEmpty() }
+        if (originCode != null && candidateCode != null)
+            return if (originCode.equals(candidateCode, ignoreCase = true)) 1.0 else 0.0
         val titleTokens = matchTokens(origin.title)
         val candidateTokens = matchTokens(candidate.title)
         var value = overlap(titleTokens, candidateTokens)

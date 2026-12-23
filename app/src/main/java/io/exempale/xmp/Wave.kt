@@ -131,11 +131,11 @@ fun Tune(
         ) {
             Text("Источник рекомендаций", fontWeight = FontWeight.SemiBold)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(listOf("ya", "sc", "yt")) { source ->
+                items(listOf("ya", "sc", "sp", "yt")) { source ->
                     FilterChip(p.source == source, { p = p.copy(source = source) }, { Text(serviceLabel(source)) })
                 }
             }
-            Text("Spotify пока поддерживает каталог и перенос музыки.", color = Ink, fontSize = 12.sp)
+            Text("Spotify Premium воспроизводит рекомендации через Spotify Connect.", color = Ink, fontSize = 12.sp)
             @Composable
             fun Adjust(i: Int, label: String, hint: String) {
                 Column(

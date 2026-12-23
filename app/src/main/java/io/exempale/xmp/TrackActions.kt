@@ -25,7 +25,7 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
     val current =
         all.find {
             it.track.id == original.track.id ||
-                (original.track.remote != null && it.track.remote == original.track.remote)
+                (original.track.remote != null && it.track.source == original.track.source && it.track.remote == original.track.remote)
         }
     val song = current ?: original
     val t = song.track
@@ -102,7 +102,10 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
                 }
                 Tile(Icons.Outlined.PlaylistAdd, "В плейлист") { dialog = "playlist" }
                 Tile(Icons.Outlined.QueueMusic, "В очередь") {
-                    vm.task {
+                    if (t.source == "sp" && t.remote != null && !local && io.exempale.provider.SpotifyBridge.audio == null) {
+                        vm.spotifyQueue(t.remote)
+                        close()
+                    } else vm.task {
                         val item =
                             if (local) song.item()
                             else t.remote?.let { streamItem(vm.repo, t.asRemote()) }
@@ -184,7 +187,12 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
                     close()
                 }
             }
-            if (t.remote != null)
+            if (t.source == "sp" && t.remote != null && !local && io.exempale.provider.SpotifyBridge.audio == null)
+                Action(Icons.Outlined.Download, "Скачать в Spotify Premium") {
+                    vm.spotifyOffline(t.remote)
+                    close()
+                }
+            else if (t.remote != null)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Download, null)
                     val active =

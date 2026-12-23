@@ -108,8 +108,8 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
                 when {
                     r.code == 401 || r.code == 403 ->
                         throw ProviderException("Сессия YouTube Music недействительна. Войдите снова.")
-                    !r.isSuccessful && r.code != 404 ->
-                        throw ProviderException("YouTube Music · HTTP ${r.code}")
+                    !r.isSuccessful ->
+                        throw ProviderException("YouTube Music · HTTP ${r.code}", r.code)
                     else -> json.parseToJsonElement(text.ifBlank { "{}" })
                 }
             }
@@ -120,6 +120,31 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
             put("browseId", browseId)
             put("context", context(WEB_REMIX, WEB_REMIX_VERSION))
         }))
+
+    private suspend fun collectionRows(id: String): List<Remote> {
+        var data = browse(id)
+        if (listItems(data).isEmpty() && findAll(data, "musicPlaylistShelfRenderer").isEmpty() &&
+            findAll(data, "musicShelfRenderer").isEmpty())
+            throw ProviderException("YouTube Music: коллекция недоступна")
+        val rows = mutableListOf<Remote>()
+        val seen = mutableSetOf<String>()
+        while (true) {
+            rows += listItems(data).mapNotNull(::parseItem)
+            val token = findAll(data, "nextContinuationData").firstOrNull()
+                ?.obj("nextContinuationData")?.str("continuation")
+                ?: findAll(data, "continuationCommand").firstOrNull()
+                    ?.obj("continuationCommand")?.str("token")
+                ?: break
+            if (!seen.add(token)) throw ProviderException("YouTube Music: повтор страницы")
+            data = post("browse", buildJsonObject {
+                put("continuation", token)
+                put("context", context(WEB_REMIX, WEB_REMIX_VERSION))
+            }.toString())
+            if (data !is JsonObject || data.isEmpty())
+                throw ProviderException("YouTube Music: неполный ответ коллекции")
+        }
+        return rows.distinctBy { it.id }
+    }
 
     private suspend fun player(videoId: String): JsonElement = withContext(Dispatchers.IO) {
         val body = json.encodeToString(JsonObject.serializer(), buildJsonObject {
@@ -329,7 +354,8 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
 
     override suspend fun account(): String {
         // Внутренний API аккаунт не отдаёт по id; устойчивый ключ сессии — подпись SAPISIDHASH.
-        return sapisid() ?: throw ProviderException("Нет сессии YouTube Music")
+        val sid = sapisid() ?: throw ProviderException("Нет сессии YouTube Music")
+        return MessageDigest.getInstance("SHA-256").digest(sid.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
     override suspend fun downloadInfo(id: String): List<AudioVariant> {
@@ -376,8 +402,7 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
 
     /** Разобранные строки плейлиста «Понравившиеся» (VLLM): кэшируются для details(). */
     private suspend fun likedRows(): List<Remote> {
-        val data = browse("VLLM")
-        val rows = listItems(data).mapNotNull { parseItem(it) }
+        val rows = collectionRows("VLLM")
         rows.forEach { detailCache[it.id] = it }
         return rows
     }
@@ -444,8 +469,7 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
 
     override suspend fun playlist(uid: String, kind: String): List<Remote> {
         require(kind.matches(Regex("[A-Za-z0-9_-]{1,64}")))
-        val data = browse("VL" + kind)
-        val rows = listItems(data).mapNotNull { parseItem(it) }
+        val rows = collectionRows("VL" + kind)
         rows.forEach { detailCache[it.id] = it }
         return rows
     }
@@ -578,9 +602,13 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
             .take(30)
     }
 
-    override suspend fun stations() = emptyList<Station>()
+    override suspend fun stations() = listOf(Station("chart", "Популярное"), Station("personal", "Для вас"))
 
-    override suspend fun station(id: String) = emptyList<Remote>()
+    override suspend fun station(id: String) = when (id) {
+        "chart" -> chart()
+        "personal" -> wave()
+        else -> emptyList()
+    }
 
     /** Персональная волна: радиостанция по последним понравившимся трекам (/next RDAMVM). */
     override suspend fun wave(after: String?): List<Remote> {

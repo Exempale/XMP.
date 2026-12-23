@@ -190,7 +190,8 @@ fun App(vm: Model) {
     val skip = settings[booleanPreferencesKey("onboardSkip")] == true
     val loginPromptRequired by vm.loginPromptRequired.collectAsStateWithLifecycle()
     val telegramState by vm.telegram.state.collectAsStateWithLifecycle()
-    val onboard = !authenticated && telegramState.name == null && (!skip || loginPromptRequired)
+    val connectedServices by vm.services.collectAsStateWithLifecycle()
+    val onboard = !authenticated && connectedServices.isEmpty() && telegramState.name == null && (!skip || loginPromptRequired)
     BackHandler(modal != "" || page != 0) { if (modal != "") modal = "" else page = 0 }
     fun like() {
         if (id == LIVE_ID) { live?.let { vm.radioLike(it) { vm.notice.value = "Выберите версию трека во вкладке Радио" } }; return }

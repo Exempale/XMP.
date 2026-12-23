@@ -9,6 +9,19 @@ import org.junit.Test
 /** Ключи треков разных сервисов: mediaId и ключи очереди синхронизации. */
 class SourceKeyChecks {
     @Test
+    fun confirmationNeverAcknowledgesAnotherServicesIdenticalId() {
+        val actions = listOf(
+            PendingSyncAction("42", true),
+            PendingSyncAction("sc-42", false),
+            PendingSyncAction("sp-42", true),
+        )
+        assertEquals(listOf(actions[0]), confirmedForSource("ya", actions, setOf("42")))
+        assertEquals(emptyList<PendingSyncAction>(), confirmedForSource("sc", actions, setOf("42")))
+        assertEquals(listOf(actions[1]), confirmedForSource("sc", actions, emptySet()))
+        assertEquals(listOf(actions[2]), confirmedForSource("sp", actions, setOf("42")))
+    }
+
+    @Test
     fun searchResultsUseOnlySelectedService() {
         val ya = io.exempale.provider.Remote("42", "Song", "Artist", "", null, 1000, null, null)
         val sc = ya.copy(source = "sc")

@@ -96,6 +96,7 @@ private val priorityGate = kotlinx.coroutines.sync.Mutex()
 
 suspend fun enqueuePriority(repo: Repository, track: Track, manual: Boolean = false) {
     val remote = track.remote ?: return
+    if (track.source == Sources.SPOTIFY && io.exempale.provider.SpotifyBridge.audio == null) return
     if ((!manual && !track.liked) || repo.dao.audio(track.id) != null) return
     val c = repo.context
     val id = requireNotNull(trackKey(track.source, remote))
@@ -132,6 +133,8 @@ suspend fun enqueueLiked(repo: Repository) {
     for (song in repo.dao.songs().first()) {
         val remote = song.track.remote ?: continue
         if (!song.track.liked || song.path != null) continue
+        if (song.track.source !in connectedSyncSources(c)) continue
+        if (song.track.source == Sources.SPOTIFY && io.exempale.provider.SpotifyBridge.audio == null) continue
         val id = requireNotNull(trackKey(song.track.source, remote))
         val current = repo.dao.transfer(id)
         if (current != null && current.state in setOf("Готово", "Ошибка", "Пауза")) continue

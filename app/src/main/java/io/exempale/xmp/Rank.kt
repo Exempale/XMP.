@@ -49,7 +49,7 @@ fun rank(
                     freshnessAllows(isNew(s), p) &&
                     (t.liked ||
                         p.own ||
-                        (t.remote in online || t.id in online) && p.mode != "OFFLINE") &&
+                        (trackKey(t.source, t.remote) in online || t.id in online) && p.mode != "OFFLINE") &&
                     within(p.filters[0], s.bpm) &&
                     within(p.filters[1], t.year) &&
                     (t.language == null || f[5].isEmpty() || t.language.lowercase() in f[5]) &&
@@ -86,7 +86,7 @@ fun rank(
                         .coerceAtMost(1.0)
                 val score =
                     (if (t.liked) 1.0 else 0.0) +
-                        (if ((t.remote in online || t.id in online) && p.mode != "OFFLINE")
+                        (if ((trackKey(t.source, t.remote) in online || t.id in online) && p.mode != "OFFLINE")
                             if (p.mode == "ONLINE") 5.0 else 2.0
                         else 0.0) +
                         (if (t.artist in artists && mix == 2) 5.0 else 0.0) +
@@ -128,7 +128,7 @@ fun matchCandidates(library: List<Song>, rows: List<io.exempale.provider.Remote>
     return rows
         .flatMap { r ->
             listOfNotNull(
-                r.id,
+                trackKey(r.source, r.id),
                 local[r.title.lowercase()]
                     ?.singleOrNull { matches(it.track, r.title, r.artist, r.ms) }
                     ?.track
@@ -179,7 +179,7 @@ fun discovery(
     val blocked = p.filters[3].split(",").map { it.trim().lowercase() }.toSet()
     val genres = p.filters[2].split(",").map { it.trim().lowercase() }.filter { it.isNotBlank() }
     return rows
-        .distinctBy { it.id }
+        .distinctBy { it.source to it.id }
         .filter { r ->
             val saved = byRemote[r.source to r.id] ?: library.firstOrNull { matches(it.track,r.title,r.artist,r.ms) }
             val heard = trackKey(r.source, r.id) in played || (saved?.countPlayed ?: 0) > 0
