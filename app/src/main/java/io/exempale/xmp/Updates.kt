@@ -276,7 +276,8 @@ fun UpdatePrompt(vm: Model) {
     var dismissedTag by rememberSaveable { mutableStateOf<String?>(null) }
 
     val config by vm.config.collectAsStateWithLifecycle()
-    val saving = config[saverKey] == true
+    val battery by PowerSaver.battery.collectAsStateWithLifecycle()
+    val saving = PowerSaver.active(config, battery)
     LaunchedEffect(owner, saving) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {

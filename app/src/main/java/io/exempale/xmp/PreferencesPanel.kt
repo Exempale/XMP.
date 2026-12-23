@@ -34,7 +34,8 @@ private val backupTimes = MutableStateFlow<List<Long>>(emptyList())
 fun ThemeSync(vm: Model, art: String?) {
     val config by vm.config.collectAsStateWithLifecycle()
     val base = accents.getOrElse(config[intPreferencesKey("accent")] ?: 0) { accents.first() }
-    val dynamic = config[saverKey] != true && config[booleanPreferencesKey("dynamic")] == true
+    val battery by PowerSaver.battery.collectAsStateWithLifecycle()
+    val dynamic = !PowerSaver.active(config, battery) && config[booleanPreferencesKey("dynamic")] == true
     val oled = config[booleanPreferencesKey("oled")] == true
     LaunchedEffect(oled) { oledState.value = oled }
     LaunchedEffect(art, dynamic, base) {

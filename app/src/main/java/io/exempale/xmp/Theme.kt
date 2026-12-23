@@ -10,6 +10,7 @@ class Xmp : android.app.Application() {
 
     override fun onCreate() {
         super.onCreate()
+        PowerSaver.start(this)
         startSnapshots(repo)
         scheduleUpdateChecks(this)
         val legacy = getSharedPreferences("telegram_bridge", 0)

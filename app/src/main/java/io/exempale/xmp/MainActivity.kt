@@ -82,7 +82,8 @@ fun App(vm: Model) {
     val notice by vm.notice.collectAsStateWithLifecycle()
     val error by Audio.error.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    val saving = settings[saverKey] == true
+    val battery by PowerSaver.battery.collectAsStateWithLifecycle()
+    val saving = PowerSaver.active(settings, battery)
     val level by Audio.meter.collectAsStateWithLifecycle()
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var podcasts by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }

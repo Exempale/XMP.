@@ -67,7 +67,7 @@ class Analyze(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             val dao = (applicationContext as Xmp).repo.dao
             for (s in dao.songs().first().filter { it.path != null && it.revision != 3 }) {
                 ensureActive()
-                if (applicationContext.settings.data.first()[saverKey] == true &&
+                if (PowerSaver.active(applicationContext.settings.data.first(), PowerSaver.battery.value) &&
                     !applicationContext.getSystemService(android.os.BatteryManager::class.java).isCharging) {
                     WorkManager.getInstance(applicationContext).enqueueUniqueWork(
                         "analysis-on-charge", ExistingWorkPolicy.KEEP,

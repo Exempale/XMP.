@@ -689,8 +689,8 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     private fun setupTransitions() {
         scope.launch {
-            settings.data.collect {
-                Audio.saving = it[saverKey] == true
+            combine(settings.data, PowerSaver.battery) { prefs, battery -> prefs to battery }.collect { (it, battery) ->
+                Audio.saving = PowerSaver.active(it, battery)
                 if (Audio.saving) {
                     Audio.meter.value = 0f
                     warm?.cancel()

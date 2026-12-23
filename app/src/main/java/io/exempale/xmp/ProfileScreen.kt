@@ -292,6 +292,28 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
                 ProfileSwitch("Энергосбережение", config[saverKey] == true) {
                     vm.setting("powerSaver", it)
                 }
+                ProfileSwitch("Автоматическое энергосбережение", config[autoSaverKey] == true) {
+                    vm.setting("autoPowerSaver", it)
+                }
+                if (config[autoSaverKey] == true) {
+                    val threshold = config[saverThresholdKey] ?: 20
+                    var selectedThreshold by remember(threshold) { mutableFloatStateOf(threshold.toFloat()) }
+                    Text("Включать при заряде ≤ ${selectedThreshold.toInt()}%", color = Ink)
+                    Slider(
+                        value = selectedThreshold,
+                        onValueChange = { selectedThreshold = it },
+                        onValueChangeFinished = { vm.setting("powerSaverThreshold", selectedThreshold.toInt()) },
+                        valueRange = 1f..100f,
+                        steps = 98
+                    )
+                }
+                val battery by PowerSaver.battery.collectAsStateWithLifecycle()
+                Text(
+                    if (battery.plugged) "На зарядке · энергосбережение отключено"
+                    else if (PowerSaver.active(config, battery)) "Энергосбережение активно"
+                    else "Энергосбережение выключено",
+                    color = Ink, fontSize = 12.sp
+                )
                 Text(
                     "Отключает визуализацию, цвет из обложки, кроссфейд и предзагрузку. Анализ треков — на зарядке. Виджет и проверка обновлений работают реже.",
                     color = Ink, fontSize = 12.sp,
