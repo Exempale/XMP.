@@ -570,6 +570,7 @@ internal fun ServicesPanel(vm: Model) {
     }
     if (Sources.SPOTIFY in services) {
         TextButton({ vm.checkSpotify() }) { Text("Проверить Spotify Premium") }
+        Text("Librespot встроен в XMP. Для запуска трека из кэша требуется действующая сессия Spotify.", color = Ink, fontSize = 12.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             itemsIndexed((if (connected) listOf(Sources.YANDEX) else emptyList()) +
                 services.filter { it != Sources.SPOTIFY }) { _, source ->

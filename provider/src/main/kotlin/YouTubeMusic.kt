@@ -34,7 +34,9 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
         private const val API = "https://music.youtube.com/youtubei/v1/"
         private const val ORIGIN = "https://music.youtube.com"
         private const val WEB_REMIX = "WEB_REMIX"
-        private const val WEB_REMIX_VERSION = "1.20240402.01.00"
+        private val WEB_REMIX_VERSION: String
+            get() = "1." + java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+                .format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE) + ".01.00"
         private const val ANDROID_MUSIC = "ANDROID_MUSIC"
         private const val ANDROID_MUSIC_VERSION = "6.42.52"
         private const val ANDROID_SDK = 33
@@ -83,9 +85,10 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
         }
     }
 
-    private suspend fun post(endpoint: String, body: String, innerTube: Boolean = true): JsonElement =
+    private suspend fun post(endpoint: String, body: String, innerTube: Boolean = true, authenticated: Boolean = true): JsonElement =
         withContext(Dispatchers.IO) {
-            val builder = Request.Builder().url((API + endpoint).toHttpUrl())
+            val builder = Request.Builder().url((API + endpoint).toHttpUrl().newBuilder()
+                .addQueryParameter("alt", "json").build())
             val requestBuilder =
                 if (innerTube)
                     builder
@@ -93,9 +96,10 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
                         .header("X-Youtube-Client-Name", "67")
                         .header("X-Youtube-Client-Version", WEB_REMIX_VERSION)
                         .header("X-Origin", ORIGIN)
-                        .header("Referer", ORIGIN)
+                        .header("Origin", ORIGIN)
+                        .header("Referer", ORIGIN + "/")
                 else builder
-            if (cookie.isNotEmpty()) {
+            if (authenticated && cookie.isNotEmpty()) {
                 requestBuilder.header("Cookie", cookie)
                 sapisidHash()?.let { requestBuilder.header("Authorization", it) }
             }
@@ -107,7 +111,7 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
                 val text = requireNotNull(r.body).string()
                 when {
                     r.code == 401 || r.code == 403 ->
-                        throw ProviderException("Сессия YouTube Music недействительна. Войдите снова.")
+                        throw ProviderException("Сессия YouTube Music недействительна. Войдите снова.", r.code)
                     !r.isSuccessful ->
                         throw ProviderException("YouTube Music · HTTP ${r.code}", r.code)
                     else -> json.parseToJsonElement(text.ifBlank { "{}" })
@@ -197,6 +201,19 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
         return out
     }
 
+    /** Returns the values of renderer and endpoint keys, rather than their enclosing objects. */
+    private fun objects(node: JsonElement, key: String): List<JsonObject> =
+        findAll(node, key).mapNotNull { it.obj(key) }
+
+    private fun videoId(item: JsonObject): String? =
+        item.obj("playlistItemData")?.str("videoId")
+            ?: item.obj("navigationEndpoint")?.obj("watchEndpoint")?.str("videoId")
+            ?: objects(item, "watchEndpoint").firstNotNullOfOrNull { it.str("videoId") }
+            ?: item.str("videoId")
+
+    private fun browseIds(item: JsonElement): List<String> =
+        objects(item, "browseEndpoint").mapNotNull { it.str("browseId") }
+
     private fun firstObject(node: JsonElement, vararg path: String): JsonObject? {
         var cur: JsonElement = node
         for (key in path) {
@@ -212,14 +229,14 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
         for (r in all) {
             for (run in r.array("runs")) texts += run.str("text").orEmpty()
         }
-        val simple = firstObject(node, "simpleText")?.str("simpleText")
+        val simple = (node as? JsonObject)?.str("simpleText")
         return texts.joinToString("").ifBlank { simple.orEmpty() }
     }
 
     private fun runsFirst(node: JsonElement?): String {
         if (node == null) return ""
         val r = findAll(node, "runs").firstOrNull()?.array("runs")?.firstOrNull()
-        return r?.str("text") ?: firstObject(node, "simpleText")?.str("simpleText").orEmpty()
+        return r?.str("text") ?: (node as? JsonObject)?.str("simpleText").orEmpty()
     }
 
     private fun thumb(node: JsonElement): String? {
@@ -236,10 +253,7 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
 
     /** Строка musicResponsiveListItemRenderer или playlistPanelVideoRenderer → Remote. */
     private fun parseItem(item: JsonObject): Remote? {
-        val videoId =
-            findAll(item, "watchEndpoint").firstOrNull()?.str("videoId")
-                ?: item.str("videoId")
-                ?: return null
+        val videoId = videoId(item) ?: return null
         // Панель очереди: playlistPanelVideoRenderer с прямыми полями.
         if (item.containsKey("longBylineText")) {
             val byline = runs(item.obj("longBylineText"))
@@ -260,27 +274,24 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
         val columns = item.array("flexColumns")
         if (columns.isEmpty()) return null
         val title = runsFirst(columns.firstOrNull()?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text"))
+        if (title.isBlank()) return null
         val meta = runs(columns.getOrNull(1)?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text"))
         // Формат: "Исполнитель • Альбом • N просмотров" или "Исполнитель • Альбом".
         val parts = meta.split(" • ").map { it.trim() }.filter { it.isNotBlank() }
         val length = item.array("fixedColumns").firstOrNull()
             ?.obj("musicResponsiveListItemFixedColumnRenderer")?.obj("text")?.let { runs(it) }
+            ?: parts.lastOrNull { ':' in it && clockMs(it) > 0L }
             ?: item.str("lengthText")
-        val albumId = findAll(item, "browseEndpoint")
-            .firstOrNull { (it.obj("browsePageType")?.str("browsePageType") ?: "").endsWith("ALBUM") }
-            ?.str("browseId")
-            ?: findAll(item, "browseEndpoint").firstOrNull {
-                (it.str("browseId") ?: "").startsWith("MPREb_")
-            }?.str("browseId")
-        val artistEntry = findAll(item, "navigationEndpoint").firstOrNull {
-            (it.obj("browseEndpoint")?.str("browseId") ?: "").startsWith("UC")
-        }?.obj("browseEndpoint")
+        val albumId = browseIds(columns.getOrNull(1) ?: item).firstOrNull { it.startsWith("MPREb_") }
+        val artistEntry = objects(columns.getOrNull(1) ?: item, "browseEndpoint")
+            .firstOrNull { it.str("browseId")?.startsWith("UC") == true }
         val year = parts.firstOrNull { p -> p.toIntOrNull() != null && p.length == 4 }?.toIntOrNull()
-        val album = parts.getOrNull(1)?.takeIf { it.toIntOrNull() == null }
+        val artistName = parts.firstOrNull { it !in listOf("Song", "Video", "Песня", "Трек", "Видео") && (':' !in it || clockMs(it) == 0L) }.orEmpty()
+        val album = if (albumId != null) parts.dropWhile { it != artistName }.getOrNull(1) else null
         return Remote(
             videoId,
             title,
-            parts.firstOrNull().orEmpty(),
+            artistName,
             album.orEmpty(),
             thumb(item),
             clockMs(length),
@@ -289,38 +300,19 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
             albumId,
             listOfNotNull(
                 artistEntry?.let {
-                    Performer(it.str("browseId"), parts.firstOrNull() ?: "", null, SOURCE)
+                    Performer(it.str("browseId"), artistName, null, SOURCE)
                 }
             ),
             SOURCE,
         )
     }
 
-    /** Все музыкальные строки в ответе, в порядке следования, без повторов. */
-    private fun listItems(node: JsonElement): List<JsonObject> {
-        val out = mutableListOf<JsonObject>()
-        val seen = mutableSetOf<String>()
-        walk(node) { e ->
-            if (e is JsonObject) {
-                val candidate =
-                    when {
-                        e.containsKey("flexColumns") &&
-                            e.array("flexColumns").isNotEmpty() &&
-                            (e.containsKey("overlay") || e.containsKey("fixedColumns") || e.containsKey("index")) -> e
-                        e.containsKey("longBylineText") && e.containsKey("thumbnail") -> e
-                        else -> null
-                    }
-                if (candidate != null) {
-                    val vid = findAll(candidate, "watchEndpoint").firstOrNull()?.str("videoId")
-                    if (vid != null && vid !in seen) {
-                        seen += vid
-                        out += candidate
-                    }
-                }
-            }
-        }
-        return out
-    }
+    /** All music rows, including playlist entries with playlistItemData.videoId. */
+    private fun listItems(node: JsonElement): List<JsonObject> =
+        (objects(node, "musicResponsiveListItemRenderer") + objects(node, "playlistPanelVideoRenderer"))
+            .mapNotNull { row -> videoId(row)?.let { it to row } }
+            .distinctBy { it.first }
+            .map { it.second }
 
     /** Карточка musicTwoRowItemRenderer → альбом или исполнитель. */
     private sealed class Card {
@@ -454,10 +446,10 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
     override suspend fun playlists(uid: String): List<CollectionRef> {
         val data = browse("FEmusic_library_corpus_playlists")
         val out = mutableListOf<CollectionRef>()
-        for (shelf in findAll(data, "musicShelfRenderer").mapNotNull { it as? JsonObject }) {
+        for (shelf in objects(data, "musicShelfRenderer")) {
             for (wrapper in shelf.array("contents").mapNotNull { it as? JsonObject }) {
                 val row = wrapper.obj("musicResponsiveListItemRenderer") ?: wrapper
-                val browseId = findAll(row, "browseEndpoint").firstOrNull()?.str("browseId") ?: continue
+                val browseId = browseIds(row).firstOrNull() ?: continue
                 if (!browseId.startsWith("VL") && !browseId.startsWith("PL")) continue
                 val title =
                     runsFirst(row.array("flexColumns").firstOrNull()?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text"))
@@ -475,58 +467,66 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
     }
 
     override suspend fun search(text: String, page: Int): Results {
-        if (page > 0) return Results(emptyList(), emptyList(), emptyList())
-        val body = json.encodeToString(JsonObject.serializer(), buildJsonObject {
+        if (page > 0 || text.isBlank()) return Results(emptyList(), emptyList(), emptyList())
+        val body = buildJsonObject {
             put("query", text)
             put("context", context(WEB_REMIX, WEB_REMIX_VERSION))
-        })
-        val data = post("search", body)
+        }.toString()
+        val data = try {
+            post("search", body)
+        } catch (e: ProviderException) {
+            if (e.statusCode !in setOf(401, 403) || cookie.isEmpty()) throw e
+            post("search", body, authenticated = false)
+        }
         val songs = mutableListOf<Remote>()
         val artists = mutableListOf<Performer>()
         val albums = mutableListOf<Album>()
-        for (shelf in findAll(data, "musicShelfRenderer").mapNotNull { it as? JsonObject }) {
-            val title = shelfTitle(shelf).lowercase(Locale.ROOT)
-            val wrappers = shelf.array("contents").mapNotNull { it as? JsonObject }
+        for (row in objects(data, "musicResponsiveListItemRenderer")) {
+            val textColumns = row.array("flexColumns")
+            val title = runsFirst(textColumns.firstOrNull()?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text"))
+            if (title.isBlank()) continue
+            val endpoint = row.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId")
+                ?: browseIds(textColumns.firstOrNull() ?: row).firstOrNull()
             when {
-                title.contains("song") || title.contains("трек") || title.contains("песн") ->
-                    songs += wrappers.mapNotNull { w ->
-                        parseItem(w.obj("musicResponsiveListItemRenderer") ?: w)
-                    }
-                title.contains("artist") || title.contains("исполнител") ->
-                    for (w in wrappers) {
-                        val row = w.obj("musicResponsiveListItemRenderer") ?: w
-                        val browseId = findAll(row, "browseEndpoint").firstOrNull()?.str("browseId")
-                        if (browseId?.startsWith("UC") != true) continue
-                        val name = runsFirst(row.array("flexColumns").firstOrNull()?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text"))
-                        if (name.isNotBlank()) artists += Performer(browseId, name, thumb(row), SOURCE)
-                    }
-                title.contains("album") || title.contains("альбом") ->
-                    for (w in wrappers) {
-                        val row = w.obj("musicResponsiveListItemRenderer") ?: w
-                        val browseId = findAll(row, "browseEndpoint").firstOrNull()?.str("browseId")
-                        if (browseId?.startsWith("MPREb_") != true) continue
-                        val name = runsFirst(row.array("flexColumns").firstOrNull()?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text"))
-                        val meta = runs(row.array("flexColumns").getOrNull(1)?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text"))
-                        if (name.isNotBlank())
-                            albums += Album(browseId, name, meta.split(" • ").firstOrNull().orEmpty(), thumb(row), SOURCE)
-                    }
+                endpoint?.startsWith("UC") == true ->
+                    artists += Performer(endpoint, title, thumb(row), SOURCE)
+                endpoint?.startsWith("MPREb_") == true ->
+                    albums += Album(endpoint, title, runs(textColumns.getOrNull(1)).split(" • ")
+                        .firstOrNull { it !in listOf("Album", "Single", "Альбом", "Сингл") && it.toIntOrNull() == null }.orEmpty(), thumb(row), SOURCE)
+                else -> parseItem(row)?.let(songs::add)
             }
         }
-        // Раздел «Top result»: карточка исполнителя или альбома в начале выдачи.
-        for (card in findAll(data, "musicCardShelfRenderer")) {
-            val browseId = card.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId")
+        for (card in objects(data, "musicCardShelfRenderer")) {
             val title = runsFirst(card.obj("title"))
+            if (title.isBlank()) continue
+            val endpoint = card.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId")
+                ?: browseIds(card.obj("title") ?: card).firstOrNull()
+            val subtitle = runs(card.obj("subtitle")).split(" • ").filter { it.isNotBlank() }
             when {
-                browseId?.startsWith("UC") == true && title.isNotBlank() ->
-                    artists.add(0, Performer(browseId, title, thumb(card), SOURCE))
-                browseId?.startsWith("MPREb_") == true && title.isNotBlank() ->
-                    albums.add(0, Album(browseId, title, runs(card.obj("subtitle")).split(" • ").firstOrNull().orEmpty(), thumb(card), SOURCE))
+                endpoint?.startsWith("UC") == true -> {
+                    artists.add(0, Performer(endpoint, title, thumb(card), SOURCE))
+                    val cardIds = listItems(card).mapNotNull { videoId(it) }.toSet()
+                    for (i in songs.indices) if (songs[i].id in cardIds && songs[i].artist.isBlank())
+                        songs[i] = songs[i].copy(artist = title, performers = listOf(Performer(endpoint, title, thumb(card), SOURCE)))
+                }
+                endpoint?.startsWith("MPREb_") == true ->
+                    albums.add(0, Album(endpoint, title, subtitle.lastOrNull().orEmpty(), thumb(card), SOURCE))
+                else -> {
+                    val id = videoId(card)
+                    if (id != null)
+                        songs.add(0, Remote(id, title, subtitle.firstOrNull { it !in listOf("Song", "Video", "Песня", "Видео") }.orEmpty(),
+                            "", thumb(card), subtitle.filter { ':' in it }.maxOfOrNull { clockMs(it) } ?: 0L, null, null, source = SOURCE))
+                }
             }
         }
-        if (songs.isEmpty()) {
-            // Если разделы не распознались, берём любые строки с videoId.
-            listItems(data).mapNotNull { parseItem(it) }.forEach { songs += it }
+        for (card in objects(data, "musicTwoRowItemRenderer").mapNotNull(::parseCard)) {
+            when (card) {
+                is Card.AsArtist -> artists += Performer(card.id, card.name, card.photo, SOURCE)
+                is Card.AsAlbum -> albums += Album(card.id, card.title, card.artist, card.cover, SOURCE)
+            }
         }
+        if (songs.isEmpty()) songs += listItems(data).mapNotNull(::parseItem)
+        songs.forEach { detailCache[it.id] = it }
         return Results(songs.distinctBy { it.id }.take(50), artists.distinctBy { it.id }.take(20), albums.distinctBy { it.id }.take(20))
     }
 
@@ -542,14 +542,14 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
         val tracks = mutableListOf<Remote>()
         val albums = mutableListOf<Album>()
         val similar = mutableListOf<Performer>()
-        for (shelf in findAll(data, "musicShelfRenderer").mapNotNull { it as? JsonObject }) {
+        for (shelf in objects(data, "musicShelfRenderer")) {
             val rows = shelf.array("contents").mapNotNull { it as? JsonObject }
             if (name.isNotBlank() && tracks.isEmpty())
-                tracks += rows.mapNotNull { parseItem(it) }.map { it.copy(artist = name) }
+                tracks += rows.mapNotNull { parseItem(it.obj("musicResponsiveListItemRenderer") ?: it) }.map { it.copy(artist = name) }
         }
-        for (carousel in findAll(data, "musicCarouselShelfRenderer").mapNotNull { it as? JsonObject }) {
+        for (carousel in objects(data, "musicCarouselShelfRenderer")) {
             val title = shelfTitle(carousel)
-            val cards = findAll(carousel, "musicTwoRowItemRenderer").mapNotNull { it as? JsonObject }.mapNotNull { parseCard(it) }
+            val cards = objects(carousel, "musicTwoRowItemRenderer").mapNotNull { parseCard(it) }
             when {
                 title.contains("Album") || title.contains("альбом") || title.contains("Single") || title.contains("сингл") ->
                     cards.forEach { if (it is Card.AsAlbum) albums += Album(it.id, it.title, name, it.cover, SOURCE) }
@@ -558,7 +558,7 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
             }
         }
         if (albums.isEmpty()) {
-            findAll(data, "musicTwoRowItemRenderer").mapNotNull { it as? JsonObject }.mapNotNull { parseCard(it) }
+            objects(data, "musicTwoRowItemRenderer").mapNotNull { parseCard(it) }
                 .forEach { if (it is Card.AsAlbum) albums += Album(it.id, it.title, name, it.cover, SOURCE) }
         }
         return ArtistPage(Performer(id, name.ifBlank { id }, photo, SOURCE), tracks, albums.distinctBy { it.id }, similar)
@@ -593,8 +593,7 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
 
     override suspend fun releases(): List<String> {
         val data = runCatching { browse("FEmusic_new_releases") }.getOrNull() ?: return emptyList()
-        return findAll(data, "musicTwoRowItemRenderer")
-            .mapNotNull { it as? JsonObject }
+        return objects(data, "musicTwoRowItemRenderer")
             .mapNotNull { card -> parseCard(card) }
             .filterIsInstance<Card.AsAlbum>()
             .map { it.id }

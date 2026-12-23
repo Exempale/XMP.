@@ -82,6 +82,13 @@ fun Model.transferAction(item: DownloadTask, action: String) = task {
             dao.saveTask(item.copy(state = "Пауза"))
             WorkManager.getInstance(c).cancelUniqueWork("audio-$id").result.get()
             if (action == "remove") {
+                val parsed = parseTrackKey(id)
+                if (parsed?.first == Sources.SPOTIFY &&
+                    (io.exempale.provider.SpotifyBridge.audio as? NativeSpotifyAudio)?.removeCached(parsed.second) == false) {
+                    dao.saveTask(item)
+                    notice.value = "Spotify: трек сейчас воспроизводится"
+                    return@withContext
+                }
                 stage(c, id).listFiles()?.forEach { it.delete() }
                 stage(c, id).delete()
                 Vault(c, "src-$id").clear()
@@ -101,7 +108,7 @@ suspend fun enqueuePriority(repo: Repository, track: Track, manual: Boolean = fa
     val c = repo.context
     val id = requireNotNull(trackKey(track.source, remote))
     val current = repo.dao.transfer(id)
-    if (current?.state?.startsWith("Загрузка") == true || current?.state == "Импорт" || current?.state?.startsWith("Запрос") == true) return
+    if (current?.state == SPOTIFY_CACHED || current?.state?.startsWith("Загрузка") == true || current?.state == "Импорт" || current?.state?.startsWith("Запрос") == true) return
     repo.dao.saveTask(DownloadTask(id, "Приоритетная загрузка"))
     WorkManager.getInstance(c).enqueueUniqueWork("audio-$id", ExistingWorkPolicy.REPLACE,
         OneTimeWorkRequestBuilder<FetchAudio>()
@@ -134,10 +141,11 @@ suspend fun enqueueLiked(repo: Repository) {
         val remote = song.track.remote ?: continue
         if (!song.track.liked || song.path != null) continue
         if (song.track.source !in connectedSyncSources(c)) continue
-        if (song.track.source == Sources.SPOTIFY && io.exempale.provider.SpotifyBridge.audio == null) continue
+        if (song.track.source == Sources.SPOTIFY &&
+            (io.exempale.provider.SpotifyBridge.audio == null || prefs.getString("spPremium", null) == "false")) continue
         val id = requireNotNull(trackKey(song.track.source, remote))
         val current = repo.dao.transfer(id)
-        if (current != null && current.state in setOf("Готово", "Ошибка", "Пауза")) continue
+        if (current != null && (current.state in setOf("Готово", "Пауза", SPOTIFY_CACHED) || current.state.startsWith("Ошибка"))) continue
         if (current == null) repo.dao.saveTask(DownloadTask(id, "В очереди"))
         wm.enqueueUniqueWork(
             "audio-$id",
@@ -423,6 +431,27 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             if (prefs[booleanPreferencesKey("wifi")] == true && cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
                 dao.progress(id, "Ожидание Wi-Fi", 0)
                 return@withContext Result.retry()
+            }
+            if (source == Sources.SPOTIFY) {
+                val bridge = io.exempale.provider.SpotifyBridge.audio
+                    ?: return@withContext Result.failure()
+                val quality = when (cap) { 128 -> "low"; 192 -> "nq"; else -> "hq" }
+                return@withContext try {
+                    val bytes = bridge.cache(remote, quality) { done ->
+                        netCheck()
+                        if (dao.progress(id, "Загрузка · Spotify", done) == 0) throw Paused()
+                    }
+                    dao.progress(id, SPOTIFY_CACHED, bytes)
+                    Result.success()
+                } catch (e: Paused) {
+                    Result.success()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val retry = e is IOException && runAttemptCount < 3
+                    dao.progress(id, if (retry) "Повтор позже" else "Ошибка Spotify · " + failure(e), 0)
+                    if (retry) Result.retry() else Result.failure()
+                }
             }
             val api =
                 try {

@@ -101,6 +101,8 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                 .map { saved -> indexed[saved.track.id]?.copy(track = saved.track) ?: saved }
                 .let { songs -> when (sort) { 1 -> songs.sortedBy { it.track.title.lowercase() }; 2 -> songs.sortedBy { it.track.artist.lowercase() }; else -> songs } }
         }
+    val transfers by vm.dao.transfers().collectAsStateWithLifecycle(emptyList())
+    val cachedSpotify = remember(transfers) { transfers.filter { it.state == SPOTIFY_CACHED }.map { it.id }.toSet() }
     val visible = remember(sorted, query, librarySource) { filterSavedTracks(sorted, query).filter { librarySource.isEmpty() || (it.track.remote != null && it.track.source == librarySource) } }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         if (finding) {
@@ -242,7 +244,11 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                t.artist + " · " + if (s.path == null) "Нет файла" else clock(t.ms),
+                                t.artist + " · " + when {
+                                    trackKey(t.source, t.remote) in cachedSpotify -> "Кэш Spotify"
+                                    s.path == null -> "Нет файла"
+                                    else -> clock(t.ms)
+                                },
                                 fontSize = 12.sp,
                                 color = Ink,
                                 maxLines = 1,
@@ -406,7 +412,7 @@ fun Downloads(vm: Model, all: List<Song>, showHeading: Boolean = true) {
     var sha by remember { mutableStateOf("") }
     if (showHeading) Text("Загрузки", fontWeight = FontWeight.Bold, fontSize = 20.sp)
     Text(
-        "Свои файлы по HTTPS и лайки Яндекса. Качество оригинала. Готовые файлы доступны в медиатеке.",
+        "Скачивание треков подключённых сервисов и файлов по HTTPS. Spotify хранит аудио в своём зашифрованном кэше XMP.",
         color = Ink,
         fontSize = 13.sp,
     )
@@ -474,8 +480,8 @@ fun Downloads(vm: Model, all: List<Song>, showHeading: Boolean = true) {
                 Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${d.state} · ${d.done/1024} КБ", color = Ink, fontSize = 12.sp)
             }
-            if (d.state != "Готово") {
-                if (d.state == "Пауза" || d.state == "Ошибка")
+            if (d.state !in setOf("Готово", SPOTIFY_CACHED)) {
+                if (d.state == "Пауза" || d.state.startsWith("Ошибка"))
                     Btn(Icons.Outlined.PlayArrow, "Продолжить") { vm.transferAction(d, "start") }
                 else Btn(Icons.Outlined.Pause, "Пауза") { vm.transferAction(d, "pause") }
             }

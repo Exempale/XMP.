@@ -86,7 +86,7 @@ suspend fun Repository.streamUrl(remoteId: String, source: String = "ya"): Strin
             "yt" ->
                 if (cap == null || cap > 192) listOf("hq" to listOf("m4a", "opus"), "nq" to listOf("m4a", "opus", "mp3"))
                 else listOf("nq" to listOf("m4a", "opus", "mp3"))
-            "sp" -> listOf("hq" to listOf("ogg_vorbis", "mp3"))
+            "sp" -> listOf((when (cap) { 128 -> "low"; 192 -> "nq"; else -> "hq" }) to listOf("ogg_vorbis"))
             else ->
                 when (cap) {
                     128,
@@ -131,6 +131,7 @@ suspend fun streamItem(
     return MediaItem.Builder()
         .setMediaId(requireNotNull(trackKey(r.source, r.id)))
         .setUri(url)
+        .apply { if (r.source == "sp") setMimeType(MimeTypes.AUDIO_OGG) }
         .setMediaMetadata(meta)
         .build()
 }
@@ -978,7 +979,8 @@ class Playback : MediaLibraryService(), Player.Listener {
                         val index = player.currentMediaItemIndex
                         val mime =
                             when (source) {
-                                "yt", "sp" -> MimeTypes.AUDIO_MP4
+                                "yt" -> MimeTypes.AUDIO_MP4
+                                "sp" -> MimeTypes.AUDIO_OGG
                                 else -> MimeTypes.AUDIO_MPEG
                             }
                         val seekable =
@@ -1566,7 +1568,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                     source = if (wave) "Волна" else playbackSource,
                     mode = if (wave) activeProfile?.mode else null,
                     profile = if (wave) profileName else null,
-                    online = item.localConfiguration?.uri?.scheme in listOf("https", "http"),
+                    online = item.localConfiguration?.uri?.scheme in listOf("https", "http", SPOTIFY_AUDIO_SCHEME),
                     liked = false,
                     remoteId = remote,
                     repeated = previousId == item.mediaId,
@@ -1669,7 +1671,9 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     override fun onPlayerError(error: PlaybackException) {
         Audio.error.value =
-            when (error.errorCode) {
+            if (player.currentMediaItem?.localConfiguration?.uri?.scheme == SPOTIFY_AUDIO_SCHEME)
+                "Spotify · " + (error.cause?.message ?: "Не удалось открыть поток Premium")
+            else when (error.errorCode) {
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
                     "Файл не найден. Повторите импорт."
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "Сервер отклонил ссылку на аудио"

@@ -23,17 +23,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-/**
- * Мост воспроизведения Spotify Premium (протокол librespot). Клиент каталога работает без него:
- * Web API не отдаёт аудиопоток, расшифровка оригинальных записей возможна только через
- * librespot-сессию. Приложение подключает реализацию, если она доступна.
- */
+/** In-process audio transport. Spotify audio is retained in the client's encrypted cache. */
 interface SpotifyAudio {
-    /** Прямая ссылка или локальный адрес расшифрованной записи, null — нет потока. */
-    suspend fun stream(id: String): String?
-
-    /** Сохраняет расшифрованную запись во временный файл для скачивания, null — нет потока. */
-    suspend fun download(id: String): String?
+    suspend fun stream(id: String, quality: String): String?
+    suspend fun cache(id: String, quality: String, progress: suspend (Long) -> Unit): Long
+    suspend fun disconnect()
 }
 
 object SpotifyBridge {
@@ -107,6 +101,14 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
             cachedUntil = if (until > now) until - 60_000 else now + 3_000_000
             value
         }
+    }
+
+    /** Credentials for the embedded Premium playback session, kept in memory only. */
+    suspend fun nativeSessionCredentials(): Pair<String, String> {
+        val uid = account()
+        if (product()?.let { it != "premium" } == true)
+            throw ProviderException("Для Spotify нужен Premium")
+        return uid to accessToken()
     }
 
     private suspend fun call(build: (HttpUrl.Builder) -> Request.Builder): JsonElement =
@@ -272,17 +274,15 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         get("/me").str("id") ?: throw ProviderException("Нет профиля Spotify")
 
     override suspend fun downloadInfo(id: String): List<AudioVariant> {
-        // Оригинальный поток доступен только через librespot-мост, Web API его не отдаёт.
-        val bridge = SpotifyBridge.audio ?: return emptyList()
-        require(id.matches(Regex("[A-Za-z0-9]+")))
-        val stream = bridge.stream(id) ?: return emptyList()
+        val stream = SpotifyBridge.audio?.stream(id, "hq") ?: return emptyList()
         return listOf(AudioVariant("ogg_vorbis", 320, stream, false, SOURCE))
     }
 
     override suspend fun files(id: String, quality: String, codecs: List<String>): List<String> {
         require(id.matches(Regex("[A-Za-z0-9]+")))
+        if ("ogg_vorbis" !in codecs) return emptyList()
         val bridge = SpotifyBridge.audio ?: return emptyList()
-        val stream = bridge.stream(id) ?: return emptyList()
+        val stream = bridge.stream(id, quality) ?: return emptyList()
         return listOf(stream)
     }
 

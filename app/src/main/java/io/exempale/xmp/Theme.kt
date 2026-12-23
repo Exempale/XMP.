@@ -10,6 +10,7 @@ class Xmp : android.app.Application() {
 
     override fun onCreate() {
         super.onCreate()
+        io.exempale.provider.SpotifyBridge.audio = NativeSpotifyAudio(this, repo)
         PowerSaver.start(this)
         startSnapshots(repo)
         scheduleUpdateChecks(this)

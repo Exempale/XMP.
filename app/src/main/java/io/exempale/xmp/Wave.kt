@@ -135,7 +135,7 @@ fun Tune(
                     FilterChip(p.source == source, { p = p.copy(source = source) }, { Text(serviceLabel(source)) })
                 }
             }
-            Text("Spotify Premium воспроизводит рекомендации через Spotify Connect.", color = Ink, fontSize = 12.sp)
+            Text("Spotify Premium воспроизводится встроенным плеером XMP.", color = Ink, fontSize = 12.sp)
             @Composable
             fun Adjust(i: Int, label: String, hint: String) {
                 Column(

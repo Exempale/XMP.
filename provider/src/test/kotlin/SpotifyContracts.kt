@@ -80,6 +80,33 @@ class SpotifyContracts {
     }
 
     @Test
+    fun premiumAudioUsesEmbeddedTransportAndRequestedQuality() = runBlocking {
+        val previous = SpotifyBridge.audio
+        var requested = ""
+        SpotifyBridge.audio = object : SpotifyAudio {
+            override suspend fun stream(id: String, quality: String): String {
+                requested = "$id:$quality"
+                return "xmp-spotify://track/$id?quality=$quality"
+            }
+            override suspend fun cache(id: String, quality: String, progress: suspend (Long) -> Unit): Long {
+                progress(128)
+                return 128
+            }
+            override suspend fun disconnect() {}
+        }
+        try {
+            val client = api()
+            assertEquals(listOf("xmp-spotify://track/abc?quality=nq"),
+                client.files("abc", "nq", listOf("ogg_vorbis")))
+            assertEquals("abc:nq", requested)
+            assertTrue(client.files("abc", "hq", listOf("mp3")).isEmpty())
+            assertTrue(requests.isEmpty())
+        } finally {
+            SpotifyBridge.audio = previous
+        }
+    }
+
+    @Test
     fun isrcOverridesAmbiguousMetadata() {
         val one = Remote("a", "Name", "Artist", "", null, 1000, null, null, isrc = "code")
         val same = one.copy(id = "b", title = "Other title", isrc = "CODE")

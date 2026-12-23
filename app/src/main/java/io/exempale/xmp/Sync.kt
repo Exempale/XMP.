@@ -114,6 +114,11 @@ suspend fun Repository.provider(source: String = "ya"): MusicProvider =
         }
     }
 
+private val publicYoutube by lazy { YouTubeMusic("") }
+
+suspend fun Repository.searchProvider(source: String): MusicProvider =
+    if (source == Sources.YOUTUBE && Vault(context, source).read() == null) publicYoutube else provider(source)
+
 /** Сброс кэша провайдеров после входа, выхода или отключения сервиса. */
 fun resetProviders() {
     cachedServices.clear()

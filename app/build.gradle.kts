@@ -12,7 +12,7 @@ android {
  namespace="io.exempale.xmp"
  compileSdk=36
  defaultConfig {
-    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=36; versionCode=54; versionName="0.54"
+    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=36; versionCode=55; versionName="0.55"
     manifestPlaceholders["YANDEX_CLIENT_ID"]=yandexId.ifBlank{"unconfiguredxmp"}
     buildConfigField("boolean","LOGIN_ENABLED",yandexId.isNotBlank().toString())
  }
@@ -23,6 +23,7 @@ kotlin { jvmToolchain(17) }
 ksp { arg("room.schemaLocation","$projectDir/schemas") }
 dependencies {
  implementation(project(":provider"))
+ implementation(project(":librespot"))
  implementation(platform(libs.bom))
  implementation(libs.activity)
  implementation(libs.material)
@@ -43,5 +44,3 @@ dependencies {
  ksp(libs.dic)
  testImplementation(libs.test)
 }
-
-

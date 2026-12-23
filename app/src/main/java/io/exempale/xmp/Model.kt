@@ -154,6 +154,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             if (previous != null && previous != uid) throw LoginFailure("Медиатека связана с другим аккаунтом")
             if (service == Sources.YOUTUBE) api.entries(uid)
             account.edit().putString("uid:$service", uid).apply()
+            if (service == Sources.SPOTIFY) SpotifyBridge.audio?.disconnect()
             Vault(c, service).save(payload.trim())
             privatePrefs().edit().putBoolean("svc-$service", true).apply()
             resetProviders()
@@ -166,10 +167,13 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     fun disconnectService(service: String) = task {
+        if (service == Sources.SPOTIFY && controller.value?.currentMediaItem?.mediaId?.startsWith("sp-") == true)
+            controller.value?.pause()
         withContext(Dispatchers.IO) {
             Vault(c, service).clear()
             privatePrefs().edit().putBoolean("svc-$service", false).apply()
             if (service == Sources.SPOTIFY) {
+                SpotifyBridge.audio?.disconnect()
                 spotifyPremium.value = null
                 spotifyOffer.value = false
             }
@@ -289,7 +293,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 val index = if (more && text == query) page + 1 else 0
                 if (index == 0) results.value = Results(emptyList(), emptyList(), emptyList())
                 query = text
-                val r = repo.provider(src).search(text, index)
+                val r = repo.searchProvider(src).search(text, index)
                 currentCoroutineContext().ensureActive()
                 if (src != searchSource.value) return@task
                 results.value =
@@ -599,52 +603,8 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         }
     }
 
-    private fun openSpotify(kind: String, id: String) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:$kind:$id"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try { c.startActivity(intent) }
-        catch (_: ActivityNotFoundException) {
-            c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/$kind/$id"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
-    }
-
-    private suspend fun spotifyPlayback(ids: List<String>) {
-        if (ids.isEmpty()) { notice.value = "Spotify: нет доступных треков"; return }
-        generation++
-        playlistJob?.cancel()
-        controller.value?.pause()
-        Audio.engine?.configureWave(null, 0)
-        val api = repo.provider(Sources.SPOTIFY) as Spotify
-        try {
-            api.startPlayback(ids)
-            notice.value = "Воспроизведение через Spotify Connect"
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            openSpotify("track", ids.first())
-            notice.value = "Spotify · " + failure(e)
-        }
-    }
-
-    fun spotifyQueue(id: String) = task {
-        (repo.provider(Sources.SPOTIFY) as Spotify).addToQueue(id)
-        notice.value = "Добавлено в очередь Spotify"
-    }
-
-    fun spotifyOffline(id: String) = task {
-        val api = repo.provider(Sources.SPOTIFY) as Spotify
-        val playlist = api.offlinePlaylist(id)
-        openSpotify("playlist", playlist)
-        notice.value = "В Spotify включите загрузку плейлиста XMP · Offline"
-    }
-
     fun playRemoteSong(song: Song, source:String="Медиатека") = task {
         val t = song.track
-        if (t.source == Sources.SPOTIFY && t.remote != null && SpotifyBridge.audio == null) {
-            spotifyPlayback(listOf(t.remote))
-            return@task
-        }
         val remote = t.remote ?: return@task
         val item =
             streamItem(
@@ -755,25 +715,17 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     fun seededWave(tracks:List<Song>, title:String) {
         if(tracks.isEmpty()) return
-        val first = tracks.first().track
-        if (first.source == Sources.SPOTIFY && first.remote != null && SpotifyBridge.audio == null) {
-            task { spotifyPlayback(repo.provider(Sources.SPOTIFY).similar(first.remote).map { it.id }) }
-            return
-        }
         val ticket=++generation
         ready {
             if(ticket==generation){
                 Audio.engine?.namedProfile=title
-                Audio.engine?.startWave(profile.value,-2,seeds=tracks)
+                val src = tracks.first().track.takeIf { it.remote != null }?.source ?: profile.value.source
+                Audio.engine?.startWave(profile.value.copy(source = src),-2,seeds=tracks)
             }
         }
     }
 
     fun artistWave(artist: Performer) {
-        if (artist.source == Sources.SPOTIFY && artist.id != null && SpotifyBridge.audio == null) {
-            task { spotifyPlayback(repo.provider(Sources.SPOTIFY).artistTracks(requireNotNull(artist.id)).map { it.id }) }
-            return
-        }
         val current = ++generation
         ready {
             if (current == generation) Audio.engine?.startWave(profile.value.copy(mode = "ONLINE"), -1, artist)
@@ -788,15 +740,6 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     fun wave(mix: Int, chosen: Profile = profile.value) {
-        if (chosen.source == Sources.SPOTIFY && chosen.mode != "OFFLINE" && SpotifyBridge.audio == null) {
-            task {
-                val api = repo.provider(Sources.SPOTIFY)
-                val seed = indexed.value.firstOrNull { it.track.source == Sources.SPOTIFY && it.track.liked }?.track?.remote
-                val rows = if (mix == 1 && seed != null) api.similar(seed) else api.wave()
-                spotifyPlayback(discovery(rows, indexed.value, chosen).map { it.id })
-            }
-            return
-        }
         val current = ++generation
         ready {
             if (generation == current) { Audio.engine?.namedProfile=profiles.value.entries.firstOrNull { it.value==chosen }?.key; Audio.engine?.startWave(chosen, mix) }
@@ -809,11 +752,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     private var playlistJob: Job? = null
 
     fun playPlaylist(rows: List<Song>, start: Int) {
-        val firstSong = rows.getOrNull(start) ?: return
-        if (firstSong.path == null && firstSong.track.source == Sources.SPOTIFY && SpotifyBridge.audio == null) {
-            task { spotifyPlayback(rows.drop(start).filter { it.track.source == Sources.SPOTIFY }.mapNotNull { it.track.remote }) }
-            return
-        }
+        if (start !in rows.indices) return
         playlistJob?.cancel()
         val ticket = ++generation
         ready { controller ->

@@ -102,10 +102,7 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
                 }
                 Tile(Icons.Outlined.PlaylistAdd, "В плейлист") { dialog = "playlist" }
                 Tile(Icons.Outlined.QueueMusic, "В очередь") {
-                    if (t.source == "sp" && t.remote != null && !local && io.exempale.provider.SpotifyBridge.audio == null) {
-                        vm.spotifyQueue(t.remote)
-                        close()
-                    } else vm.task {
+                    vm.task {
                         val item =
                             if (local) song.item()
                             else t.remote?.let { streamItem(vm.repo, t.asRemote()) }
@@ -187,28 +184,25 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
                     close()
                 }
             }
-            if (t.source == "sp" && t.remote != null && !local && io.exempale.provider.SpotifyBridge.audio == null)
-                Action(Icons.Outlined.Download, "Скачать в Spotify Premium") {
-                    vm.spotifyOffline(t.remote)
-                    close()
-                }
-            else if (t.remote != null)
+            if (t.remote != null)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Download, null)
                     val active =
                         job != null &&
-                            job.state !in listOf("Пауза", "Готово") &&
+                            job.state !in listOf("Пауза", "Готово", SPOTIFY_CACHED) &&
                             !job.state.startsWith("Ошибка") &&
                             !job.state.startsWith("Нет вариантов")
                     Column(Modifier.weight(1f).padding(start = 15.dp)) {
-                        Text("Скачать на устройство", fontSize = 15.sp)
+                        Text(if (t.source == "sp") "Скачать в кэш Spotify" else "Скачать на устройство", fontSize = 15.sp)
+                        if (t.source == "sp") Text("Для запуска требуется авторизация", color = Ink, fontSize = 12.sp)
                         if (!local && job != null) Text(job.state, color = Ink, fontSize = 12.sp)
                     }
                     Switch(
-                        local || active,
+                        local || active || job?.state == SPOTIFY_CACHED,
                         { on ->
                             if (on) saved { enqueuePriority(vm.repo, it, true) }
                             else if (local) dialog = "copy"
+                            else if (job?.state == SPOTIFY_CACHED) vm.transferAction(job, "remove")
                             else if (job != null) vm.transferAction(job, "pause")
                         },
                         enabled = song.path?.startsWith("content:") != true,
