@@ -25,7 +25,7 @@ internal class RadioSource(private val standard: MediaSource.Factory) :
             mediaItem.localConfiguration?.uri?.scheme == SPOTIFY_AUDIO_SCHEME -> spotify
             mediaItem.mediaId == LIVE_ID -> live
             mediaItem.mediaId.startsWith("stream-medved-track-") -> episodes
-            mediaItem.mediaId.startsWith("stream-podcast-") -> episodes
+            mediaItem.mediaId.startsWith("stream-podcast-") && mediaItem.localConfiguration?.uri?.scheme in listOf("http", "https") -> episodes
             else -> standard
         }.createMediaSource(mediaItem)
 }

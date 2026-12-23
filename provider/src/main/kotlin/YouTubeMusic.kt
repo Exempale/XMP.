@@ -83,6 +83,7 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
             put("hl", "en")
             put("gl", Locale.getDefault().country.takeIf { it.length == 2 } ?: "US")
         }
+        putJsonObject("user") {}
     }
 
     private suspend fun post(endpoint: String, body: String, innerTube: Boolean = true, authenticated: Boolean = true): JsonElement =
@@ -95,6 +96,7 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
                         .header("X-Goog-Api-Format-Version", "2")
                         .header("X-Youtube-Client-Name", "67")
                         .header("X-Youtube-Client-Version", WEB_REMIX_VERSION)
+                        .header("X-Goog-AuthUser", "0")
                         .header("X-Origin", ORIGIN)
                         .header("Origin", ORIGIN)
                         .header("Referer", ORIGIN + "/")
@@ -179,7 +181,7 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
                 .build()
         client.newCall(request).execute().use { r ->
             val text = requireNotNull(r.body).string()
-            if (!r.isSuccessful) throw ProviderException("YouTube Music · HTTP ${r.code}")
+            if (!r.isSuccessful) throw ProviderException("YouTube Music · HTTP ${r.code}", r.code)
             json.parseToJsonElement(text.ifBlank { "{}" })
         }
     }
@@ -344,6 +346,14 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
 
     // ——— Реализация MusicProvider ———
 
+    suspend fun verifyConnection() {
+        val data = post("account/account_menu", buildJsonObject {
+            put("context", context(WEB_REMIX, WEB_REMIX_VERSION))
+        }.toString())
+        if (objects(data, "activeAccountHeaderRenderer").isEmpty())
+            throw ProviderException("Войдите в аккаунт YouTube Music")
+    }
+
     override suspend fun account(): String {
         // Внутренний API аккаунт не отдаёт по id; устойчивый ключ сессии — подпись SAPISIDHASH.
         val sid = sapisid() ?: throw ProviderException("Нет сессии YouTube Music")
@@ -352,11 +362,20 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
 
     override suspend fun downloadInfo(id: String): List<AudioVariant> {
         require(id.matches(Regex("[A-Za-z0-9_-]{6,16}")))
-        val data = player(id)
+        val data = try { player(id) } catch (e: ProviderException) {
+            if (e.statusCode != 400) throw e
+            post("player", buildJsonObject {
+                put("videoId", id)
+                put("context", context(WEB_REMIX, WEB_REMIX_VERSION))
+            }.toString())
+        }
         val status = data.obj("playabilityStatus")?.str("status")
-        if (status != null && status != "OK") return emptyList()
+        if (status != null && status != "OK") {
+            val reason = data.obj("playabilityStatus")?.str("reason").orEmpty()
+            throw ProviderException("YouTube Music: " + reason.ifBlank { "Аудио недоступно" })
+        }
         val formats = data.obj("streamingData")?.array("adaptiveFormats").orEmpty()
-        return formats.mapNotNull { f ->
+        val direct = formats.mapNotNull { f ->
             val mime = f.str("mimeType") ?: return@mapNotNull null
             if (!mime.startsWith("audio/")) return@mapNotNull null
             val url = f.str("url") ?: return@mapNotNull null
@@ -371,6 +390,9 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
             if (kbps == 0) return@mapNotNull null
             AudioVariant(codec, kbps, url, false, SOURCE)
         }.sortedByDescending { it.kbps }
+        if (direct.isNotEmpty()) return direct
+        return try { PublicYouTubeAudio.formats(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { throw ProviderException("YouTube Music: публичный аудиопоток недоступен") }
     }
 
     override suspend fun files(id: String, quality: String, codecs: List<String>): List<String> {
@@ -444,16 +466,15 @@ class YouTubeMusic internal constructor(cookie: String, testing: OkHttpClient?) 
     }
 
     override suspend fun playlists(uid: String): List<CollectionRef> {
-        val data = browse("FEmusic_library_corpus_playlists")
+        val data = browse("FEmusic_liked_playlists")
         val out = mutableListOf<CollectionRef>()
-        for (shelf in objects(data, "musicShelfRenderer")) {
-            for (wrapper in shelf.array("contents").mapNotNull { it as? JsonObject }) {
-                val row = wrapper.obj("musicResponsiveListItemRenderer") ?: wrapper
-                val browseId = browseIds(row).firstOrNull() ?: continue
-                if (!browseId.startsWith("VL") && !browseId.startsWith("PL")) continue
+        for (row in objects(data, "musicResponsiveListItemRenderer") + objects(data, "musicTwoRowItemRenderer")) {
+                run {
+                val browseId = browseIds(row).firstOrNull() ?: return@run
+                if (!browseId.startsWith("VL") && !browseId.startsWith("PL")) return@run
                 val title =
                     runsFirst(row.array("flexColumns").firstOrNull()?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text"))
-                out += CollectionRef(browseId.removePrefix("VL"), title.ifBlank { browseId })
+                out += CollectionRef(browseId.removePrefix("VL"), title.ifBlank { runsFirst(row.obj("title")).ifBlank { browseId } })
             }
         }
         return out.distinctBy { it.kind }

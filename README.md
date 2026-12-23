@@ -4,6 +4,10 @@
 
 [Скачать актуальный APK](https://github.com/Exempale/XMP./releases/latest)
 
+## Новое в 0.56
+
+Исправлен источник воспроизведения скачанных подкастов MEDVED RADIO. YouTube Music проверяет аккаунт отдельно от синхронизации, использует актуальный раздел плейлистов и NewPipeExtractor для доступных публичных аудиопотоков. Поддержан WebM/Opus и уточнены сообщения о недоступных форматах.
+
 ## Новое в 0.55
 
 - В XMP встроен Android-модуль [librespot](https://github.com/capullo-tech/lib-librespot-android/tree/0b87c7271883b24a77d19a936af3baaaafe47952). Spotify Premium использует существующую авторизацию, очередь Media3, мини-плеер, перемотку, виджеты и «Мою волну» XMP. Отдельное приложение Spotify не запускается.

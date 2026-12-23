@@ -152,7 +152,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             val account = c.getSharedPreferences("account", 0)
             val previous = account.getString("uid:$service", null)
             if (previous != null && previous != uid) throw LoginFailure("Медиатека связана с другим аккаунтом")
-            if (service == Sources.YOUTUBE) api.entries(uid)
+            if (api is YouTubeMusic) api.verifyConnection()
             account.edit().putString("uid:$service", uid).apply()
             if (service == Sources.SPOTIFY) SpotifyBridge.audio?.disconnect()
             Vault(c, service).save(payload.trim())

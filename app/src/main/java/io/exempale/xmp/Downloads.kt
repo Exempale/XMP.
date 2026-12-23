@@ -565,6 +565,8 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 val reason =
                     when (source) {
                         "sp" -> "Нет вариантов · нужен Spotify Premium и плеер этой сборки"
+                        "yt" -> "Нет доступных аудиоформатов YouTube Music"
+                        "sc" -> "Нет доступных аудиоформатов SoundCloud"
                         else -> "Нет вариантов · нужна подписка Плюс"
                     }
                 dao.progress(id, reason, 0)
@@ -636,6 +638,7 @@ private fun audioExtension(f: File): String? {
     return when {
         at(0, "fLaC") -> "flac"
         at(0, "OggS") -> "ogg"
+        head.copyOfRange(0, 4).contentEquals(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())) -> "webm"
         at(4, "ftyp") -> "m4a"
         at(0, "RIFF") -> "wav"
         at(0, "ID3") -> "mp3"
