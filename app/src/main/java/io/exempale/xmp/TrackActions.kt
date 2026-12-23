@@ -30,7 +30,7 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
     val song = current ?: original
     val t = song.track
     val transfers by vm.dao.transfers().collectAsStateWithLifecycle(emptyList())
-    val job = transfers.find { it.id == "yd-" + t.remote }
+    val job = transfers.find { it.id == trackKey(t.source, t.remote) }
     val lists by vm.lists.collectAsStateWithLifecycle()
     var dialog by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -117,11 +117,14 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
                     close()
                 }
                 Tile(Icons.Outlined.Share, "Поделиться") {
-                    val text =
-                        t.artist +
-                            " — " +
-                            t.title +
-                            (t.remote?.let { "\nhttps://music.yandex.ru/track/$it" } ?: "")
+                    val link =
+                        when (t.source) {
+                            "ya" -> t.remote?.let { "\nhttps://music.yandex.ru/track/$it" }
+                            "sp" -> t.remote?.let { "\nhttps://open.spotify.com/track/$it" }
+                            "yt" -> t.remote?.let { "\nhttps://music.youtube.com/watch?v=$it" }
+                            else -> null
+                        }
+                    val text = t.artist + " — " + t.title + (link ?: "")
                     context.startActivity(
                         Intent.createChooser(
                             Intent(Intent.ACTION_SEND)
@@ -316,12 +319,14 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
 fun Model.removeFromLibrary(song: Song) = task {
     val t = song.track
     t.remote?.let { remote ->
-        dao.transfer("yd-$remote")?.let { transferAction(it, "remove").join() }
+        trackKey(t.source, remote)?.let { key ->
+            dao.transfer(key)?.let { transferAction(it, "remove").join() }
+        }
     }
     delete(song).join()
     if (t.remote != null && dao.audio(t.id) == null) {
         repo.db.withTransaction {
-            if (t.liked) dao.queue(PendingSyncAction(t.remote, false))
+            if (t.liked) dao.queue(PendingSyncAction(syncKey(t.source, t.remote), false))
             dao.unlink(t.id)
             dao.remove(t.id)
         }

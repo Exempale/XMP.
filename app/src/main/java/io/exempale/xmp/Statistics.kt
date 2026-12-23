@@ -24,11 +24,22 @@ import kotlin.math.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.*
 import kotlinx.serialization.json.Json
+import io.exempale.provider.Sources
 
 private fun PlaybackHistory.dateTime() =
     Instant.ofEpochMilli(started ?: at).atZone(ZoneId.systemDefault())
 
-private fun PlaybackHistory.trackKey() = remoteId?.let { "yd-$it" } ?: id
+private fun PlaybackHistory.trackKey(): String {
+    val parsed = parseTrackKey(id)
+    val remote = remoteId ?: parsed?.second
+    return when {
+        remote == null -> id
+        parsed != null -> trackKey(parsed.first, remote) ?: id
+        // Локальные треки Яндекса: удалённый id числовой, группируем как потоковые yd-….
+        remote.matches(Regex("[0-9]+")) -> "yd-$remote"
+        else -> "u-$remote"
+    }
+}
 
 private fun PlaybackHistory.label() =
     listOfNotNull(title, artist).joinToString(" · ").ifEmpty { id }
@@ -268,10 +279,13 @@ fun Statistics(vm: Model, all: List<Song>, close: () -> Unit) {
             value =
                 withContext(Dispatchers.Default) {
                     val byId = all.associateBy { it.track.id }
-                    val byRemote = all.associateBy { it.track.remote }
+                    val byRemote =
+                        all.mapNotNull { s ->
+                            s.track.remote?.let { remote -> trackKey(s.track.source, remote) to s }
+                        }.toMap()
                     Report(
                         events.map { e ->
-                            val t = (byId[e.id] ?: byRemote[e.id.removePrefix("yd-")])?.track
+                            val t = (byId[e.id] ?: byRemote[e.id])?.track
                             e.copy(
                                 title = e.title ?: t?.title,
                                 artist = e.artist ?: t?.artist,

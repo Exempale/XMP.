@@ -46,11 +46,20 @@ class Covers(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     .map { it.track }
                     .filter { it.art?.startsWith("https://") == true }
             var bad = 0
+            // Аватарные CDN сервисов, обложки которых XMP кэширует локально.
+            val hosts =
+                listOf(
+                    "yandex.net",      // Яндекс Музыка (любой аватарный поддомен)
+                    "sndcdn.com",      // SoundCloud
+                    "scdn.co",         // Spotify
+                    "spotifycdn.com",  // Spotify
+                    "googleusercontent.com", // YouTube Music
+                    "ytimg.com",       // YouTube Music
+                )
             for ((i, t) in queue.withIndex()) {
                 ensureActive()
                 val url = URL(t.art)
-                // Любой аватарный поддомен *.yandex.net — хосты сервиса периодически меняются.
-                if (!url.host.endsWith(".yandex.net") || !url.host.contains("avatars")) continue
+                if (hosts.none { url.host.endsWith(it) }) continue
                 if (inputData.getBoolean("wifi", false)) {
                     val cm =
                         applicationContext.getSystemService(

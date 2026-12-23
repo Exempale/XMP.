@@ -1,0 +1,337 @@
+package io.exempale.provider
+
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+/**
+ * Клиент внутреннего API SoundCloud v2 по мотивам SoundcloudPy: api-v2.soundcloud.com,
+ * client_id в каждом запросе, Authorization: OAuth для аккаунта. Токен и client_id захватываются
+ * из веб-сессии при входе (WebView), как рекомендует документация библиотеки.
+ */
+class Soundcloud internal constructor(
+    private val clientId: String,
+    private val token: String?,
+    testing: OkHttpClient?,
+) : MusicProvider {
+    constructor(clientId: String, token: String? = null) : this(clientId, token, null)
+
+    companion object {
+        const val SOURCE = "sc"
+        private const val API = "https://api-v2.soundcloud.com"
+
+        /** Обходной путь для -large обложек: подставляем больший размер из тех же наборов. */
+        internal fun bigArt(url: String?): String? {
+            if (url == null) return null
+            val fixed = url.replace(Regex("-(large|badge|small|tiny|mini)\\."), "-t500x500.")
+            return if (fixed.startsWith("https://") || fixed.startsWith("http://")) fixed else null
+        }
+
+        private fun presetKbps(preset: String) = when {
+            preset.contains("aac_320k") -> 320
+            preset.contains("aac_256k") -> 256
+            preset.contains("aac_160k") -> 160
+            preset.contains("mp3_1_0") -> 320
+            preset.contains("mp3_0_0") -> 128
+            else -> 0
+        }
+
+        private fun presetCodec(preset: String) =
+            if (preset.contains("aac")) "aac" else "mp3"
+    }
+
+    private val client =
+        testing
+            ?: OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    val builder = request.newBuilder().header("Accept", "application/json")
+                    if (token != null && request.url.host == "api-v2.soundcloud.com")
+                        builder.header("Authorization", "OAuth $token")
+                    chain.proceed(builder.build())
+                }
+                .build()
+
+    private fun url(path: String, params: Map<String, String> = emptyMap()): Request.Builder {
+        val b = Request.Builder().url((API + path).toHttpUrl().newBuilder()
+            .apply {
+                if (build().queryParameter("client_id") == null) addQueryParameter("client_id", clientId)
+                params.forEach { (k, v) -> addQueryParameter(k, v) }
+            }.build())
+        return b
+    }
+
+    private suspend fun call(builder: Request.Builder): JsonElement = withContext(Dispatchers.IO) {
+        client.newCall(builder.build()).execute().use { r ->
+            val body = requireNotNull(r.body).string()
+            if (r.code == 401) throw ProviderException("Сессия SoundCloud истекла. Войдите снова.")
+            if (r.code == 403 || r.code == 404) return@use json.parseToJsonElement(body.ifBlank { "{}" })
+            if (!r.isSuccessful) throw ProviderException("SoundCloud · HTTP ${r.code}")
+            json.parseToJsonElement(body.ifBlank { "{}" })
+        }
+    }
+
+    private suspend fun get(path: String, params: Map<String, String> = emptyMap()) =
+        call(url(path, params).get())
+
+    private suspend fun send(method: String, path: String, body: String = "{}"): JsonElement {
+        val builder = url(path)
+        if (method == "POST") builder.post(body.toRequestBody("application/json".toMediaType()))
+        else builder.delete()
+        return call(builder)
+    }
+
+    private fun parseTrack(t: JsonElement): Remote? {
+        if (t !is JsonObject) return null
+        if (t.str("kind") != "track") return null
+        val id = (t.long("id") ?: t.int("id")?.toLong())?.toString() ?: return null
+        val publisher = t.obj("publisher_metadata")
+        val album = publisher?.str("album_title").orEmpty()
+        return Remote(
+            id,
+            t.str("title") ?: return null,
+            publisher?.str("artist") ?: t.obj("user")?.str("username").orEmpty(),
+            album,
+            bigArt(t.str("artwork_url")),
+            t.long("duration") ?: 0,
+            t.str("genre"),
+            t.int("release_year"),
+            null,
+            listOfNotNull(
+                t.obj("user")?.let {
+                    Performer(
+                        it.long("id")?.toString(),
+                        it.str("username") ?: return null,
+                        bigArt(it.str("avatar_url")),
+                        SOURCE,
+                    )
+                }
+            ),
+            SOURCE,
+        )
+    }
+
+    private fun parsePerformer(u: JsonElement): Performer? {
+        if (u !is JsonObject) return null
+        val id = (u.long("id") ?: u.int("id")?.toLong())?.toString() ?: return null
+        val name = u.str("username") ?: return null
+        return Performer(id, name, bigArt(u.str("avatar_url")), SOURCE)
+    }
+
+    private fun parsePlaylist(p: JsonElement): Album? {
+        if (p !is JsonObject) return null
+        val id = (p.long("id") ?: p.int("id")?.toLong())?.toString() ?: return null
+        val title = p.str("title") ?: return null
+        return Album(
+            id,
+            title,
+            p.obj("user")?.str("username").orEmpty(),
+            bigArt(p.str("artwork_url")),
+            SOURCE,
+        )
+    }
+
+    /** Коллекция с постраничной выдачей linked_partitioning=1. next_href не содержит client_id. */
+    private suspend fun pages(path: String, params: Map<String, String>, max: Int = 5000): JsonArray {
+        val all = mutableListOf<JsonElement>()
+        var href: String? = path
+        var args = params
+        while (href != null && all.size < max) {
+            val page = if (href.startsWith("/")) get(href, args) else call(absolute(href))
+            all += page.array("collection")
+            href = page.str("next_href")?.takeIf { it.substringBefore('?').endsWith(path) }
+            args = emptyMap()
+        }
+        return JsonArray(all)
+    }
+
+    /** Абсолютный адрес следующей страницы с обязательным client_id. */
+    private fun absolute(href: String): Request.Builder {
+        val b = href.toHttpUrl().newBuilder()
+        if (b.build().queryParameter("client_id") == null) b.addQueryParameter("client_id", clientId)
+        return Request.Builder().url(b.build())
+    }
+
+    override suspend fun account(): String {
+        val me = get("/me")
+        val id = me.long("id") ?: me.int("id")?.toLong() ?: throw ProviderException("Нет профиля SoundCloud")
+        return id.toString()
+    }
+
+    override suspend fun downloadInfo(id: String): List<AudioVariant> {
+        val track = get("/tracks/$id")
+        // Для скачивания годится только progressive: HLS-плейлист нельзя сохранить как файл.
+        return track.obj("media")?.array("transcodings")?.mapNotNull { tr ->
+            val url = tr.str("url") ?: return@mapNotNull null
+            val preset = tr.str("preset") ?: return@mapNotNull null
+            val protocol = tr.obj("format")?.str("protocol") ?: return@mapNotNull null
+            if (protocol != "progressive") return@mapNotNull null
+            val kbps = presetKbps(preset)
+            if (kbps == 0) return@mapNotNull null
+            AudioVariant(presetCodec(preset), kbps, url, false, SOURCE)
+        }.orEmpty()
+    }
+
+    /** Превращает ссылку transcoding'а в готовый адрес аудио (mp3-файл или плейлист HLS). */
+    suspend fun resolveMedia(url: String): String {
+        require(url.startsWith("https://api-v2.soundcloud.com/"))
+        val r = get("/" + url.substringAfter("soundcloud.com/").trimStart('/'))
+        return r.str("url") ?: throw ProviderException("SoundCloud не отдал ссылку на поток")
+    }
+
+    override suspend fun files(id: String, quality: String, codecs: List<String>): List<String> {
+        require(id.matches(Regex("[0-9]+")))
+        val variants = downloadInfo(id).sortedByDescending { it.kbps }
+        val wantLossless = quality == "lossless"
+        val cap = when (quality) {
+            "lossless" -> Int.MAX_VALUE
+            "hq" -> 320
+            else -> 192
+        }
+        val picked = pickVariants(variants.filter { it.codec in codecs }, if (wantLossless) null else cap)
+        val out = mutableListOf<String>()
+        for (v in picked) {
+            runCatching { out += resolveMedia(v.url) }.onFailure { if (transient(it)) throw it }
+        }
+        return out
+    }
+
+    override suspend fun entries(uid: String): Map<String, Long?> {
+        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT)
+        format.timeZone = TimeZone.getTimeZone("UTC")
+        return pages("/me/likes/tracks", mapOf("limit" to "200", "linked_partitioning" to "1"))
+            .mapNotNull { item ->
+                val id = item.obj("track")?.let { it.long("id") ?: it.int("id")?.toLong() }?.toString()
+                    ?: return@mapNotNull null
+                val at = item.str("created_at")?.let { t ->
+                    runCatching { format.parse(t)?.time }.getOrNull()
+                }
+                id to at
+            }
+            .toMap()
+    }
+
+    override suspend fun change(uid: String, id: String, value: Boolean) {
+        require(id.matches(Regex("[0-9]+")))
+        if (value) send("POST", "/me/likes/tracks/$id") else send("DELETE", "/me/likes/tracks/$id")
+    }
+
+    override suspend fun details(ids: List<String>): List<Remote> =
+        ids.chunked(50).flatMap { chunk ->
+            val r = get("/tracks", mapOf("ids" to chunk.joinToString(","), "limit" to "50"))
+            r.jsonArray.mapNotNull(::parseTrack)
+        }
+
+    override suspend fun playlists(uid: String): List<CollectionRef> {
+        val rows = get("/me/playlists", mapOf("limit" to "200", "linked_partitioning" to "1")).jsonArray
+        return rows.mapNotNull { p ->
+            val id = (p.long("id") ?: p.int("id")?.toLong())?.toString() ?: return@mapNotNull null
+            CollectionRef(id, p.str("title") ?: id)
+        }
+    }
+
+    override suspend fun playlist(uid: String, kind: String): List<Remote> {
+        require(kind.matches(Regex("[0-9]+")))
+        val p = get("/playlists/$kind")
+        return p.array("tracks").mapNotNull(::parseTrack)
+    }
+
+    override suspend fun search(text: String, page: Int): Results {
+        val offset = (page * 50).toString()
+        val tracks = get("/search/tracks", mapOf("q" to text, "limit" to "50", "offset" to offset))
+        val users = get("/search/users", mapOf("q" to text, "limit" to "20", "offset" to offset))
+        val albums = runCatching {
+            get("/search/albums", mapOf("q" to text, "limit" to "20", "offset" to offset))
+        }.getOrNull() ?: get("/search/playlists", mapOf("q" to text, "limit" to "20", "offset" to offset))
+        val rows = albums.array("collection").ifEmpty { albums.jsonArray }
+            .filter { it.str("kind") == "playlist" }
+        return Results(
+            tracks.array("collection").mapNotNull(::parseTrack),
+            users.array("collection").mapNotNull(::parsePerformer),
+            rows.mapNotNull(::parsePlaylist),
+        )
+    }
+
+    override suspend fun artist(id: String): ArtistPage {
+        require(id.matches(Regex("[0-9]+")))
+        val user = get("/users/$id")
+        val artist = parsePerformer(user) ?: throw ProviderException("Исполнитель не найден")
+        val tracks = get("/users/$id/tracks", mapOf("limit" to "20", "linked_partitioning" to "1"))
+            .jsonArray.mapNotNull(::parseTrack)
+        val albums = get("/users/$id/albums", mapOf("limit" to "20", "linked_partitioning" to "1"))
+            .jsonArray.mapNotNull(::parsePlaylist)
+        return ArtistPage(artist, tracks, albums, emptyList())
+    }
+
+    override suspend fun artistTracks(id: String, page: Int): List<Remote> {
+        require(id.matches(Regex("[0-9]+")) && page >= 0)
+        val rows = get(
+            "/users/$id/tracks",
+            mapOf("limit" to "50", "offset" to (page * 50).toString(), "linked_partitioning" to "1"),
+        ).jsonArray
+        return rows.mapNotNull(::parseTrack)
+    }
+
+    override suspend fun album(id: String): List<Remote> {
+        require(id.matches(Regex("[0-9]+")))
+        val p = get("/playlists/$id")
+        return p.array("tracks").mapNotNull(::parseTrack)
+    }
+
+    override suspend fun chart(): List<Remote> {
+        val r = get(
+            "/charts",
+            mapOf("genre" to "soundcloud:genres:all-music", "limit" to "50", "linked_partitioning" to "1"),
+        )
+        return r.array("collection").mapNotNull { it.obj("track")?.let(::parseTrack) }
+    }
+
+    override suspend fun releases() = emptyList<String>()
+
+    override suspend fun stations() = emptyList<Station>()
+
+    override suspend fun station(id: String) = emptyList<Remote>()
+
+    /** Персональная подборка: родственные треки к свежей истории прослушивания. */
+    override suspend fun wave(after: String?): List<Remote> {
+        val seeds = runCatching {
+            get("/me/play-history/tracks", mapOf("limit" to "10", "linked_partitioning" to "1"))
+                .array("collection").mapNotNull { it.obj("track") }
+        }.getOrDefault(emptyList())
+        val liked = seeds.ifEmpty { pages("/me/likes/tracks", mapOf("limit" to "10")).take(10) }
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<Remote>()
+        for (seed in liked.take(5)) {
+            val sid = (seed.long("id") ?: seed.int("id")?.toLong())?.toString() ?: continue
+            if (sid in seen) continue
+            seen += sid
+            val related = runCatching {
+                get("/tracks/$sid/related", mapOf("limit" to "20", "linked_partitioning" to "1"))
+                    .array("collection")
+            }.getOrDefault(JsonArray(emptyList()))
+            for (t in related) parseTrack(t)?.let { if (it.id !in seen) { seen += it.id; out += it } }
+            if (out.size >= 50) break
+        }
+        return out.distinctBy { it.id }.take(50)
+    }
+
+    override suspend fun similar(id: String): List<Remote> {
+        require(id.matches(Regex("[0-9]+")))
+        return get("/tracks/$id/related", mapOf("limit" to "50", "linked_partitioning" to "1"))
+            .array("collection").mapNotNull(::parseTrack)
+    }
+}
+
+/** Базовая ошибка провайдера с готовым сообщением для интерфейса. */
+class ProviderException(message: String) : Exception(message)

@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.*
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.exempale.provider.Sources
 
 @Composable
 fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
@@ -142,6 +143,7 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
             }
             if (accountOpen) {
                 TelegramPanel(vm)
+                ServicesPanel(vm)
                 if (connected) {
                     ProfileSwitch(
                         "Удалять HTTPS-копию при снятии лайка",
@@ -390,6 +392,8 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
             modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 18.dp),
         )
     }
+    SpotifyOfferDialog(vm)
+    TransferDialog(vm)
     if (logout)
         AlertDialog(
             onDismissRequest = { logout = false },
@@ -493,4 +497,189 @@ internal fun ProfileSwitch(label: String, checked: Boolean, change: (Boolean) ->
                 SwitchDefaults.colors(checkedTrackColor = Ruby, checkedThumbColor = Color.White),
         )
     }
+}
+
+// ——— Подключение музыкальных сервисов ———
+
+private fun serviceIntent(vm: Model, service: String) =
+    android.content.Intent(vm.c, ServiceAuthActivity::class.java).putExtra("service", service)
+
+@Composable
+internal fun ServicesPanel(vm: Model) {
+    val services by vm.services.collectAsStateWithLifecycle()
+    val premium by vm.spotifyPremium.collectAsStateWithLifecycle()
+    val connected by vm.authenticated.collectAsStateWithLifecycle()
+    val auth =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                result ->
+            val service = result.data?.getStringExtra("service").orEmpty()
+            val payload = result.data?.getStringExtra("payload")
+            if (payload != null && service.isNotBlank()) vm.connectService(service, payload)
+            else vm.notice.value = "Вход не завершён"
+        }
+    var spotifyPaste by rememberSaveable { mutableStateOf(false) }
+    fun open(service: String) {
+        auth.launch(serviceIntent(vm, service))
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text("Музыкальные сервисы", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        ServiceRow(
+            Sources.title(Sources.YANDEX),
+            if (connected) "Подключено" else "Не подключено",
+        )
+        val scConnected = Sources.SOUNDCLOUD in services
+        ServiceRow(
+            Sources.title(Sources.SOUNDCLOUD),
+            if (scConnected) "Подключено" else "Не подключено",
+            { open(Sources.SOUNDCLOUD) },
+            if (scConnected) ({ vm.disconnectService(Sources.SOUNDCLOUD) }) else null,
+        )
+        val spConnected = Sources.SPOTIFY in services
+        val spStatus =
+            when {
+                !spConnected -> "Не подключено"
+                premium == true -> "Подключено · Premium"
+                premium == false -> "Подключено · без Premium"
+                else -> "Подключено · проверяем подписку…"
+            }
+        ServiceRow(
+            Sources.title(Sources.SPOTIFY),
+            spStatus,
+            { spotifyPaste = true },
+            if (spConnected) ({ vm.disconnectService(Sources.SPOTIFY) }) else null,
+        )
+        val ytConnected = Sources.YOUTUBE in services
+        ServiceRow(
+            Sources.title(Sources.YOUTUBE),
+            if (ytConnected) "Подключено" else "Не подключено",
+            { open(Sources.YOUTUBE) },
+            if (ytConnected) ({ vm.disconnectService(Sources.YOUTUBE) }) else null,
+        )
+    }
+    if (spotifyPaste) SpotifyPasteDialog(vm) { spotifyPaste = false }
+}
+
+@Composable
+private fun ServiceRow(
+    name: String,
+    status: String,
+    connect: (() -> Unit)? = null,
+    disconnect: (() -> Unit)? = null,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, fontSize = 14.sp)
+            Text(status, color = Ink, fontSize = 12.sp)
+        }
+        if (disconnect != null)
+            TextButton(onClick = disconnect) { Text("Отключить", color = Red, fontSize = 13.sp) }
+        if (connect != null && disconnect == null)
+            Button(onClick = connect) { Text("Войти") }
+    }
+}
+
+@Composable
+private fun SpotifyPasteDialog(vm: Model, close: () -> Unit) {
+    var value by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Cookie Spotify") },
+        text = {
+            Column {
+                Text(
+                    "Войдите в spotify.com в браузере на компьютере, скопируйте значение cookie " +
+                        "sp_dc и вставьте сюда. Каталог и медиатека работают без подписки; " +
+                        "для воспроизведения нужен Premium.",
+                    color = Ink,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value, { value = it }, singleLine = true, label = { Text("sp_dc") })
+            }
+        },
+        confirmButton = {
+            TextButton(
+                {
+                    close()
+                    vm.connectService(Sources.SPOTIFY, value.trim())
+                },
+                enabled = value.isNotBlank(),
+            ) { Text("Подключить") }
+        },
+        dismissButton = { TextButton(close) { Text("Отмена") } },
+    )
+}
+
+/** Предложение переноса коллекции Spotify через YouTube Music при отсутствии Premium. */
+@Composable
+private fun SpotifyOfferDialog(vm: Model) {
+    val offer by vm.spotifyOffer.collectAsStateWithLifecycle()
+    val auth =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                result ->
+            val payload = result.data?.getStringExtra("payload")
+            if (payload != null) {
+                vm.connectService(Sources.YOUTUBE, payload)
+                vm.transferSpotifyToYtm()
+            } else vm.notice.value = "Вход YouTube Music не завершён"
+        }
+    if (!offer) return
+    AlertDialog(
+        onDismissRequest = { vm.dismissSpotifyOffer() },
+        title = { Text("У вас отсутствует Spotify Premium") },
+        text = {
+            Text(
+                "Предлагаем найти ваши любимые композиции в других музыкальных сервисах и " +
+                    "перенести их в вашу медиатеку XMP.",
+                fontSize = 14.sp,
+            )
+        },
+        confirmButton = {
+            Column {
+                Button(
+                    {
+                        auth.launch(serviceIntent(vm, Sources.YOUTUBE))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Ruby),
+                ) { Text("Подключить YouTube Music") }
+                TextButton({ vm.dismissSpotifyOffer() }) { Text("Выбрать другой сервис") }
+                TextButton({ vm.dismissSpotifyOffer() }) { Text("Позже") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun TransferDialog(vm: Model) {
+    val state by vm.transfer.collectAsStateWithLifecycle()
+    state ?: return
+    val current = state ?: return
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Перенос из Spotify") },
+        text = {
+            Column {
+                Text(current.label, fontSize = 14.sp)
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = {
+                        if (current.total == 0) 0f
+                        else current.done.toFloat() / current.total.coerceAtLeast(1)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Red,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "${current.done} из ${current.total} · совпало ${current.matched}",
+                    color = Ink,
+                    fontSize = 12.sp,
+                )
+            }
+        },
+        confirmButton = {},
+    )
 }

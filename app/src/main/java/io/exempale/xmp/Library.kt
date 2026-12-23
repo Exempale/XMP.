@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.*
 
 val Context.settings by preferencesDataStore("player")
 
-@Entity(indices = [Index(value = ["remote"], unique = true)])
+@Entity(indices = [Index(value = ["remote", "source"], unique = true)])
 data class Track(
     @PrimaryKey val id: String,
     val title: String,
@@ -24,6 +24,8 @@ data class Track(
     val ms: Long = 0,
     val art: String? = null,
     val remote: String? = null,
+    /** Код сервиса: ya — Яндекс Музыка, sc — SoundCloud, sp — Spotify, yt — YouTube Music. */
+    val source: String = "ya",
     val liked: Boolean = false,
     val banned: Boolean = false,
     val genre: String? = null,
@@ -190,7 +192,8 @@ interface Library {
     @Query("DELETE FROM PendingSyncAction WHERE remote=:remote AND stamp=:stamp AND liked=:liked")
     suspend fun clearIfUnchanged(remote: String, stamp: Long, liked: Boolean)
 
-    @Query("SELECT * FROM Track WHERE remote=:id") suspend fun byRemote(id: String): Track?
+    @Query("SELECT * FROM Track WHERE remote=:id AND source=:source")
+    suspend fun byRemote(id: String, source: String): Track?
 
     @Query("SELECT * FROM Track WHERE remote IS NULL AND ms BETWEEN :ms-2000 AND :ms+2000")
     suspend fun candidates(ms: Long): List<Track>
@@ -255,7 +258,7 @@ interface Library {
             SyncState::class,
             PendingSyncAction::class,
         ],
-    version = 6,
+    version = 7,
     autoMigrations =
         [
             AutoMigration(from = 5, to = 6),
@@ -269,9 +272,23 @@ abstract class MusicDb : RoomDatabase() {
     abstract fun library(): Library
 }
 
+/** 6→7: у треков появляется источник (source) и уникальность remote меняется на пару полей. */
+private val MIGRATION_6_7 =
+    object : androidx.room.migration.Migration(6, 7) {
+        override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE Track ADD COLUMN source TEXT NOT NULL DEFAULT 'ya'")
+            db.execSQL("DROP INDEX IF EXISTS index_Track_remote")
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_Track_remote_source` " +
+                    "ON `Track` (`remote`, `source`)"
+            )
+        }
+    }
+
 @Singleton
 class Repository @Inject constructor(@ApplicationContext val context: Context) {
     val db = Room.databaseBuilder(context, MusicDb::class.java, "xmp.db")
+        .addMigrations(MIGRATION_6_7)
         .addCallback(object : RoomDatabase.Callback() {
             override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("""INSERT OR IGNORE INTO UserPreference(`key`,value)
@@ -293,7 +310,7 @@ class Repository @Inject constructor(@ApplicationContext val context: Context) {
             val current = dao.find(t.id) ?: return@withTransaction null
             val next = current.copy(liked = !current.liked, banned = false)
             dao.put(next)
-            current.remote?.let { dao.queue(PendingSyncAction(it, next.liked)) }
+            current.remote?.let { dao.queue(PendingSyncAction(syncKey(current.source, it), next.liked)) }
             next
         }
         if (changed?.liked == true) {

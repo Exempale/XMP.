@@ -56,7 +56,7 @@ private val stamp = Regex("""\[(\d+):(\d{2})(?:[.:](\d{1,3}))?]""")
 private val cache = android.util.LruCache<String, List<Verse>>(30)
 
 private fun loadWords(context: android.content.Context, t: Track): List<Verse> {
-    val identity = t.remote?.let { "yd-$it" } ?: t.id
+    val identity = trackKey(t.source, t.remote) ?: t.id
     val key = digest(identity.toByteArray())
     cache.get(key)?.let {
         return it

@@ -14,6 +14,36 @@ import kotlinx.coroutines.sync.*
 fun confirmed(sent: List<PendingSyncAction>, ids: Set<String>) =
     sent.filter { it.liked == (it.remote in ids) }
 
+/** Ключ ожидающего действия: Яндекс хранит «сырой» id, остальные сервисы — с префиксом. */
+fun syncKey(source: String, remote: String): String = if (source == "ya") remote else "$source-$remote"
+
+/** Разбор ключа: "sc-123" → ("sc","123"), числовой id → ("ya", id). */
+fun parseSyncKey(key: String): Pair<String, String> =
+    if (
+        key.length > 3 &&
+            key[2] == '-' &&
+            key.substring(0, 2) in setOf(Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE)
+    )
+        key.substring(0, 2) to key.substring(3)
+    else "ya" to key
+
+/** mediaId трека в очереди: у Яндекса сохранён исторический префикс yd-, у других — код сервиса. */
+fun trackKey(source: String, remote: String?): String? =
+    remote?.let { if (source == "ya") "yd-$it" else "$source-$it" }
+
+/** Разбор mediaId обратно в пару (источник, удалённый id), null — не идентификатор трека. */
+fun parseTrackKey(key: String): Pair<String, String>? {
+    if (key.startsWith("yd-")) return "ya" to key.removePrefix("yd-")
+    val source = key.take(2)
+    return if (
+        source in setOf(Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE) &&
+            key.length > 3 &&
+            key[2] == '-'
+    )
+        source to key.substring(3)
+    else null
+}
+
 private val syncGate = Mutex()
 
 fun schedule(c: Context, periodic: Boolean = false, force: Boolean = false) {
@@ -40,37 +70,67 @@ fun schedule(c: Context, periodic: Boolean = false, force: Boolean = false) {
 // Создание OkHttp и Retrofit на каждый вызов дорого: при очереди загрузок это подвешивало
 // приложение. Провайдер кэшируется по токену и переиспользуется.
 private var cachedProvider: Pair<String, MusicProvider>? = null
+private val cachedServices = mutableMapOf<String, MusicProvider>()
 
-suspend fun Repository.provider(): MusicProvider =
+suspend fun Repository.provider(source: String = "ya"): MusicProvider =
     withContext(Dispatchers.IO) {
-        val token = Vault(context).read() ?: throw LoginFailure("Сначала войдите в Яндекс Музыку")
-        cachedProvider?.takeIf { it.first == token }?.second
-            ?: Yandex(token).also { cachedProvider = token to it }
+        when (source) {
+            "ya" -> {
+                val token = Vault(context).read() ?: throw LoginFailure("Сначала войдите в Яндекс Музыку")
+                cachedProvider?.takeIf { it.first == token }?.second
+                    ?: Yandex(token).also { cachedProvider = token to it }
+            }            "sc" -> {
+                cachedServices.getOrPut(source) {
+                    val saved = Vault(context, "sc").read() ?: throw LoginFailure("Подключите SoundCloud в профиле")
+                    val parts = saved.split('\n', limit = 2)
+                    val clientId = parts.getOrNull(0).orEmpty()
+                    val token = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+                    Soundcloud(clientId, token)
+                }
+            }
+            "sp" -> cachedServices.getOrPut(source) {
+                val cookie = Vault(context, "sp").read() ?: throw LoginFailure("Подключите Spotify в профиле")
+                Spotify(cookie)
+            }
+            "yt" -> cachedServices.getOrPut(source) {
+                val cookie = Vault(context, "yt").read() ?: throw LoginFailure("Подключите YouTube Music в профиле")
+                YouTubeMusic(cookie)
+            }
+            else -> throw LoginFailure("Сервис не подключён")
+        }
     }
+
+/** Сброс кэша провайдеров после входа, выхода или отключения сервиса. */
+fun resetProviders() {
+    cachedServices.clear()
+}
 
 suspend fun Repository.merge(remote: Remote, liked: Boolean): Track =
     db.withTransaction {
+        val source = remote.source
         val old =
-            dao.byRemote(remote.id)
+            dao.byRemote(remote.id, source)
                 ?: dao.candidates(remote.ms).singleOrNull {
-                    matches(it, remote.title, remote.artist, remote.ms)
+                    it.source == source &&
+                        matches(it, remote.title, remote.artist, remote.ms)
                 }
         val t =
             old?.copy(
                 remote = remote.id,
-                liked = dao.queued(remote.id)?.liked ?: liked,
+                liked = dao.queued(syncKey(source, remote.id))?.liked ?: liked,
                 art = old.art ?: remote.cover,
                 genre = old.genre ?: remote.genre,
                 year = old.year ?: remote.year,
             )
                 ?: Track(
-                    "ym-" + remote.id,
+                    (if (source == "ya") "ym-" else "$source-") + remote.id,
                     remote.title,
                     remote.artist,
                     remote.album,
                     remote.ms,
                     remote.cover,
                     remote.id,
+                    source,
                     liked,
                     genre = remote.genre,
                     year = remote.year,
@@ -107,15 +167,23 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 state("Синхронизация")
                 val api = repo.provider()
                 val uid = api.account()
+                // Лайки других сервисов отправляются сразу и покидают очередь без подтверждения.
+                val sent = dao.pending()
+                for ((src, actions) in sent.groupBy { parseSyncKey(it.remote).first }) {
+                    if (src == "ya") continue
+                    val svc = runCatching { repo.provider(src) }.getOrNull() ?: continue
+                    val svcUid = runCatching { svc.account() }.getOrNull() ?: continue
+                    for (action in actions) {
+                        svc.change(svcUid, parseSyncKey(action.remote).second, action.liked)
+                        dao.clearIfUnchanged(action.remote, action.stamp, action.liked)
+                    }
+                }
+                val yaActions = sent.filter { parseSyncKey(it.remote).first == "ya" }
                 if (
                     applicationContext.getSharedPreferences("account", 0).getString("uid", null) !=
                         uid
                 )
                     throw LoginFailure("Аккаунт изменился. Войдите повторно.")
-                val sent = dao.pending()
-                for (action in sent) {
-                    api.change(uid, action.remote, action.liked)
-                }
                 val entries = api.entries(uid)
                 val ids = entries.keys
                 val existing = dao.songs().first().mapNotNull { it.track.remote }.toSet()
@@ -134,7 +202,7 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     val rows = api.details(batch)
                     repo.db.withTransaction {
                         for (row in rows) if (row.id in ids) {
-                            val prior = dao.byRemote(row.id)
+                            val prior = dao.byRemote(row.id, row.source)
                             val item = repo.merge(row, true)
                             if (
                                 (prior == null || prior.addedAt == null || !prior.liked) &&
@@ -156,11 +224,11 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 val cleanup =
                     repo.context.settings.data.first()[booleanPreferencesKey("removeUnliked")] ==
                         true
-                val acknowledged = confirmed(sent, ids)
+                val acknowledged = confirmed(yaActions, ids)
                 val removals = acknowledged.filterNot { it.liked }.map { it.remote }.toSet()
                 val candidates = mutableListOf<String>()
                 repo.db.withTransaction {
-                    for (action in confirmed(sent, ids)) dao.clearIfUnchanged(
+                    for (action in confirmed(yaActions, ids)) dao.clearIfUnchanged(
                         action.remote,
                         action.stamp,
                         action.liked,
@@ -169,6 +237,8 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     for (song in dao.songs().first()) {
                         val t = song.track
                         val remote = t.remote ?: continue
+                        // Сверка по статусу «понравилось» относится только к Яндексу.
+                        if (t.source != "ya") continue
                         if (remote !in dirty) {
                             if (cleanup && remote !in ids && (t.liked || remote in removals))
                                 candidates.add(t.id)

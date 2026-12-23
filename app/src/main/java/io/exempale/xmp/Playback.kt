@@ -69,27 +69,38 @@ fun Song.item() =
         .build()
 
 /**
- * Прямая ссылка для стрима трека Яндекса через get-file-info; уровни качества — как у загрузок
- * (настройка «Качество загрузки»). Не скачанные и не лайкнутые треки волна играет этими ссылками.
+ * Прямая ссылка на стрим трека любого подключённого сервиса. У Яндекса уровни качества — как у
+ * загрузок (настройка «Качество загрузки»), у остальных сервисов свой выбор кодеков. Не скачанные
+ * и не лайкнутые треки волна играет этими ссылками.
  */
-suspend fun Repository.streamUrl(remoteId: String): String? {
+suspend fun Repository.streamUrl(remoteId: String, source: String = "ya"): String? {
     val cap =
         context.settings.data
             .first()[androidx.datastore.preferences.core.intPreferencesKey("dlq")]
             .takeIf { it != 0 }
     val tiers =
-        when (cap) {
-            128,
-            192 -> listOf("nq" to listOf("aac", "he-aac", "mp3"))
-            320 -> listOf("hq" to listOf("mp3"), "nq" to listOf("aac", "he-aac", "mp3"))
+        when (source) {
+            "sc" ->
+                if (cap == null || cap > 192) listOf("hq" to listOf("mp3"), "nq" to listOf("aac", "mp3"))
+                else listOf("nq" to listOf("aac", "mp3"))
+            "yt" ->
+                if (cap == null || cap > 192) listOf("hq" to listOf("m4a", "opus"), "nq" to listOf("m4a", "opus", "mp3"))
+                else listOf("nq" to listOf("m4a", "opus", "mp3"))
+            "sp" -> listOf("hq" to listOf("ogg_vorbis", "mp3"))
             else ->
-                listOf(
-                    "lossless" to listOf("flac"),
-                    "hq" to listOf("mp3"),
-                    "nq" to listOf("aac", "he-aac", "mp3"),
-                )
+                when (cap) {
+                    128,
+                    192 -> listOf("nq" to listOf("aac", "he-aac", "mp3"))
+                    320 -> listOf("hq" to listOf("mp3"), "nq" to listOf("aac", "he-aac", "mp3"))
+                    else ->
+                        listOf(
+                            "lossless" to listOf("flac"),
+                            "hq" to listOf("mp3"),
+                            "nq" to listOf("aac", "he-aac", "mp3"),
+                        )
+                }
         }
-    val api = runCatching { provider() }.getOrNull() ?: return null
+    val api = runCatching { provider(source) }.getOrNull() ?: return null
     for ((quality, codecs) in tiers) {
         val url = runCatching { api.files(remoteId, quality, codecs).firstOrNull() }.getOrNull()
         if (url != null) return url
@@ -97,12 +108,12 @@ suspend fun Repository.streamUrl(remoteId: String): String? {
     return null
 }
 
-/** Элемент очереди для стрима трека Яндекса: mediaId вида yd-<id трека сервиса>. */
+/** Элемент очереди для стрима трека сервиса: mediaId вида <код источника>-<id трека>. */
 suspend fun streamItem(
     repo: Repository,
     r: io.exempale.provider.Remote,
 ): androidx.media3.common.MediaItem? {
-    val url = repo.streamUrl(r.id) ?: return null
+    val url = repo.streamUrl(r.id, r.source) ?: return null
     val meta =
         MediaMetadata.Builder()
             .setExtras(
@@ -117,7 +128,11 @@ suspend fun streamItem(
             .setAlbumTitle(r.album)
             .setArtworkUri(r.cover?.let { Uri.parse(it) })
             .build()
-    return MediaItem.Builder().setMediaId("yd-" + r.id).setUri(url).setMediaMetadata(meta).build()
+    return MediaItem.Builder()
+        .setMediaId(requireNotNull(trackKey(r.source, r.id)))
+        .setUri(url)
+        .setMediaMetadata(meta)
+        .build()
 }
 
 fun waveQueue(
@@ -157,7 +172,8 @@ fun knownWaveIds(
 ): Set<String> =
     played +
         library.filterNot(::isNew).map { it.track.id } +
-        rows.filterNot { remoteIsNew(it, library, played) }.map { "yd-${it.id}" }
+        rows.filterNot { remoteIsNew(it, library, played) }
+            .mapNotNull { trackKey(it.source, it.id) }
 
 fun artworkRequest(context: android.content.Context, url: String) =
     coil.request.ImageRequest.Builder(context).data(url).size(400).crossfade(false).build()
@@ -304,7 +320,10 @@ class Playback : MediaLibraryService(), Player.Listener {
             val catalog = artistCatalog
             return withContext(Dispatchers.Default) {
                 discovery(catalog, pool, profile, played)
-                    .filter { "yd-" + it.id !in excluded && local[it.id]?.track?.id !in excluded }
+                    .filter {
+                        trackKey(it.source, it.id) !in excluded &&
+                            local[it.id]?.track?.id !in excluded
+                    }
             }
         }
 
@@ -353,7 +372,7 @@ class Playback : MediaLibraryService(), Player.Listener {
         val after = yandexCursor
         val rows = api.wave(after)
         val candidates =
-            rows.distinctBy { it.id }.filterNot { "yd-" + it.id in excluded }.take(limit)
+            rows.distinctBy { it.id }.filterNot { trackKey(it.source, it.id) in excluded }.take(limit)
         return streamItems(repo, candidates)
     }
 
@@ -407,7 +426,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                         anchors.none {
                             it.track.remote == r.id || matches(it.track, r.title, r.artist, r.ms)
                         } &&
-                            "yd-${r.id}" !in excluded &&
+                            trackKey(r.source, r.id) !in excluded &&
                             pool.none {
                                 it.path != null &&
                                     (it.track.remote == r.id ||
@@ -440,7 +459,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                     .filterNot {
                         it.track.id in excluded ||
                             (selected.values[0] == 100 &&
-                                it.track.remote?.let { remote -> "yd-$remote" in played } == true)
+                                trackKey(it.track.source, it.track.remote) in played)
                     }
                     .take(limit)
             }
@@ -496,7 +515,7 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     private fun acceptsQueued(item: MediaItem, profile: Profile, history: Set<String>): Boolean {
         val key = item.mediaId
-        val remote = key.takeIf { it.startsWith("yd-") }?.removePrefix("yd-")
+        val remote = parseTrackKey(key)?.second
         if (remote == null && (profile.onlyNew || !profile.downloaded)) return false
         val meta = item.mediaMetadata
         val duration = meta.extras?.getLong(DURATION_KEY) ?: 0L
@@ -511,7 +530,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             )
                 continue
             if (t.banned || (!profile.downloaded && song.path != null)) return false
-            if (song.countPlayed > 0 || (t.remote != null && "yd-" + t.remote in history))
+            if (song.countPlayed > 0 || trackKey(t.source, t.remote) in history)
                 heard = true
             if (!isNew(song)) fresh = false
         }
@@ -572,7 +591,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                     configureWave(null, 0)
                     return@launch
                 }
-                if (direct) yandexCursor = initial.last().mediaId.removePrefix("yd-")
+                if (direct) yandexCursor = parseTrackKey(initial.last().mediaId)?.second
                 player.setMediaItems(initial)
                 player.prepare()
                 player.play()
@@ -623,7 +642,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                     }
                 if (additions.isEmpty()) return@launch
                 val oldIndex = player.mediaItemCount
-                if (mix == YANDEX_WAVE) yandexCursor = additions.last().mediaId.removePrefix("yd-")
+                if (mix == YANDEX_WAVE) yandexCursor = parseTrackKey(additions.last().mediaId)?.second
                 player.addMediaItems(additions)
                 if (oldIndex <= player.currentMediaItemIndex + 1) preloadAudio(additions)
                 if (ended) {
@@ -664,9 +683,14 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     private fun baseVolume(key: String? = id): Float {
         val target = rmsTarget ?: return 1f
-        val remote = key?.takeIf { it.startsWith("yd-") }?.removePrefix("yd-")
-        val db = songs.find { it.track.id == key || (remote != null && it.track.remote == remote) }?.db
-            ?: return 1f
+        val remote = parseTrackKey(key.orEmpty())?.second
+        val db =
+            songs
+                .find {
+                    it.track.id == key ||
+                        (remote != null && it.track.remote == remote && it.track.source == parseTrackKey(key.orEmpty())?.first)
+                }
+                ?.db ?: return 1f
         return Math.pow(10.0, (target - db.toDouble()) / 20).toFloat().coerceIn(.1f, 1f)
     }
 
@@ -930,24 +954,35 @@ class Playback : MediaLibraryService(), Player.Listener {
             player.seekTo(target)
             return
         }
-        if (!item.mediaId.startsWith("yd-")) {
+        val parsed = parseTrackKey(item.mediaId)
+        if (parsed == null) {
             Audio.error.value = "Для этого источника перемотка недоступна"
             return
         }
+        val (source, remote) = parsed
         seekJob =
             scope.launch {
                 try {
+                    val (quality, codecs) =
+                        when (source) {
+                            "sc" -> "hq" to listOf("mp3")
+                            "yt" -> "hq" to listOf("m4a", "opus")
+                            "sp" -> "hq" to listOf("ogg_vorbis", "mp3")
+                            else -> "hq" to listOf("mp3")
+                        }
                     val url =
-                        repo
-                            .provider()
-                            .files(item.mediaId.removePrefix("yd-"), "hq", listOf("mp3"))
-                            .first()
+                        repo.provider(source).files(remote, quality, codecs).first()
                     ensureActive()
                     if (player.currentMediaItem != item) return@launch
                     if (!player.isCurrentMediaItemSeekable) {
                         val index = player.currentMediaItemIndex
+                        val mime =
+                            when (source) {
+                                "yt", "sp" -> MimeTypes.AUDIO_MP4
+                                else -> MimeTypes.AUDIO_MPEG
+                            }
                         val seekable =
-                            item.buildUpon().setUri(url).setMimeType(MimeTypes.AUDIO_MPEG).build()
+                            item.buildUpon().setUri(url).setMimeType(mime).build()
                         player.replaceMediaItem(index, seekable)
                         player.prepare()
                     }
@@ -1164,10 +1199,11 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     private fun currentTrack(): Track? {
         val key = player.currentMediaItem?.mediaId ?: return null
+        val parsed = parseTrackKey(key)
         return songs
             .find {
                 it.track.id == key ||
-                    (key.startsWith("yd-") && it.track.remote == key.removePrefix("yd-"))
+                    (parsed != null && it.track.source == parsed.first && it.track.remote == parsed.second)
             }
             ?.track
     }
@@ -1180,22 +1216,26 @@ class Playback : MediaLibraryService(), Player.Listener {
         scope.launch {
             runCatching {
                     if (track != null && !key.startsWith("device-")) repo.like(track)
-                    else if (key.startsWith("yd-")) {
-                        val remote =
-                            io.exempale.provider.Remote(
-                                key.removePrefix("yd-"),
-                                meta.title.toString(),
-                                meta.artist?.toString().orEmpty(),
-                                meta.albumTitle?.toString().orEmpty(),
-                                meta.artworkUri?.toString(),
-                                duration,
-                                null,
-                                null,
-                            )
+                    else if (parseTrackKey(key) != null) {
+                        val (source, remote) = parseTrackKey(key)!!
                         val added =
                             repo.db.withTransaction {
-                                repo.dao.queue(PendingSyncAction(remote.id, true))
-                                repo.merge(remote, true)
+                                val item =
+                                    io.exempale.provider.Remote(
+                                        remote,
+                                        meta.title.toString(),
+                                        meta.artist?.toString().orEmpty(),
+                                        meta.albumTitle?.toString().orEmpty(),
+                                        meta.artworkUri?.toString(),
+                                        duration,
+                                        null,
+                                        null,
+                                        null,
+                                        emptyList(),
+                                        source,
+                                    )
+                                repo.dao.queue(PendingSyncAction(syncKey(source, remote), true))
+                                repo.merge(item, true)
                             }
                         markLike(added)
                         enqueuePriority(repo, added)
@@ -1457,7 +1497,7 @@ class Playback : MediaLibraryService(), Player.Listener {
         if (
             player.currentMediaItem?.mediaId?.let {
                 // Ссылки стримов короткоживущие — очередь из них не восстанавливаем.
-                it.startsWith("stream-") || it.startsWith("device-") || it.startsWith("yd-")
+                it.startsWith("stream-") || it.startsWith("device-") || parseTrackKey(it) != null
             } == true
         )
             return
@@ -1492,7 +1532,9 @@ class Playback : MediaLibraryService(), Player.Listener {
         if (event == null) {
             val now = System.currentTimeMillis()
             val remote =
-                t?.remote ?: item.mediaId.takeIf { it.startsWith("yd-") }?.removePrefix("yd-")
+                t?.remote ?: item.mediaId.takeIf { parseTrackKey(it) != null }?.let {
+                    parseTrackKey(it)?.second
+                }
             val profileName =
                 when (mix) {
                     -2 -> namedProfile

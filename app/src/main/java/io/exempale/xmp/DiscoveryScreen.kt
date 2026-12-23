@@ -114,6 +114,9 @@ fun DiscoveryScreen(
         problem = null
         loading = true
         try {
+            // Альбом из поиска принадлежит своему сервису; подборки и чарты живут в Яндексе.
+            val albumSource = album?.source?.ifBlank { "ya" } ?: "ya"
+            val localAlbum = album != null && album.id == null
             if (localAlbum) {
                 val match =
                     library
@@ -123,23 +126,26 @@ fun DiscoveryScreen(
                                 it.track.remote != null
                         }
                         ?.track
-                        ?.remote
-                if (connected && match != null) {
-                    val service = vm.repo.provider()
+                if (match != null) {
+                    val service = vm.repo.provider(match.source)
                     val release =
-                        service.details(listOf(match)).firstOrNull {
-                            it.id == match && it.album.equals(album?.title, true)
+                        service.details(listOf(requireNotNull(match.remote))).firstOrNull {
+                            it.id == match.remote && it.album.equals(album?.title, true)
                         }
                     release?.albumId?.let { rows = service.album(it) }
                 }
                 return@LaunchedEffect
             }
-            if (!connected) {
-                problem = "Войдите в Яндекс Музыку в профиле"
+            val serviceConnected =
+                albumSource == "ya" && connected || albumSource != "ya" && album != null
+            if (!serviceConnected) {
+                problem =
+                    if (albumSource == "ya") "Войдите в Яндекс Музыку в профиле"
+                    else "Подключите ${Sources.title(albumSource)} в профиле"
                 return@LaunchedEffect
             }
-            val api = vm.repo.provider()
-            if (menu) {
+            val api = vm.repo.provider(albumSource)
+            if (menu && albumSource == "ya") {
                 if (choices.isEmpty()) choices = api.categories(section == "Жанры")
                 return@LaunchedEffect
             }

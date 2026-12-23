@@ -8,12 +8,23 @@ import javax.crypto.spec.SecretKeySpec
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** One downloadable rendition of a track as reported by download-info. */
-data class AudioVariant(val codec: String, val kbps: Int, val url: String, val preview: Boolean)
+data class AudioVariant(
+    val codec: String,
+    val kbps: Int,
+    val url: String,
+    val preview: Boolean,
+    /** Код сервиса-источника: "ya" — Яндекс Музыка, "sc" — SoundCloud, "yt" — YouTube Music. */
+    val source: String = "ya",
+)
 
 /**
  * Best-first ordering for sequential attempts. cap = null means best available: lossless renditions
@@ -98,5 +109,36 @@ object Storage {
                 .digest((SALT + path.substring(1) + s).toByteArray())
                 .joinToString("") { "%02x".format(it) }
         return "https://$host/get-mp3/$sign/$ts$path"
+    }
+
+    /**
+     * Готовые к скачиванию аудиофайлы разных сервисов. Разрешает прямой адрес по коду источника:
+     * SoundCloud — запрос на transcoding, YouTube Music — ссылка googlevideo уже прямая.
+     */
+    private val resolverClient = OkHttpClient.Builder().followRedirects(false).build()
+
+    suspend fun resolve(variant: AudioVariant): String = when (variant.source) {
+        "sc" -> withContext(Dispatchers.IO) {
+            val url = variant.url.toHttpUrlOrNull()
+            require(url != null && url.isHttps && url.host == "api-v2.soundcloud.com")
+            resolverClient.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                require(r.isSuccessful)
+                val body = requireNotNull(r.body).string()
+                val link =
+                    Json.parseToJsonElement(body).jsonObject["url"]?.jsonPrimitive?.contentOrNull
+                requireNotNull(link) { "SoundCloud не отдал ссылку на поток" }
+                require(link.startsWith("https://"))
+                link
+            }
+        }
+        "yt" -> withContext(Dispatchers.IO) {
+            val url = variant.url.toHttpUrlOrNull()
+            require(url != null && url.isHttps && url.host.endsWith(".googlevideo.com"))
+            require(url.queryParameter("signature") != null)
+            url.toString()
+        }
+        // Spotify: адрес уже выдан librespot-мостом (локальный файл или расшифрованный поток).
+        "sp" -> variant.url
+        else -> direct(variant)
     }
 }

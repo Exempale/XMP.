@@ -36,6 +36,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlin.math.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import io.exempale.provider.Sources
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -97,22 +98,27 @@ fun App(vm: Model) {
     val air = radioNow(id == LIVE_ID || (page == 3 && !podcasts && modal.isEmpty()))
     val live = air.song.takeIf { id == LIVE_ID }
     val song = remember(id, p, catalog, all, device, live) {
+        val parsed = parseTrackKey(id)
         catalog.find { it.track.id == id }
             ?: all.find { it.track.id == id }
             ?: device.find { it.track.id == id }
-            ?: if (id.startsWith("stream-") || id.startsWith("yd-")) {
+            ?: if (id.startsWith("stream-") || parsed != null) {
                 val meta = p?.currentMediaItem?.mediaMetadata
                 Song(
                     Track(
                         id,
                         live?.title ?: meta?.title?.toString()
-                            ?: if (id.startsWith("stream-")) "Поток" else "Трек Яндекса",
+                            ?: if (id.startsWith("stream-")) "Поток" else "Трек " + Sources.title(parsed?.first ?: "ya"),
                         live?.artist ?: meta?.artist?.toString().orEmpty(),
                         album = meta?.albumTitle?.toString().orEmpty(),
                         ms = p?.displayDuration() ?: 0L,
                         art = live?.art ?: meta?.artworkUri?.toString(),
-                        remote = id.takeIf { it.startsWith("yd-") }?.removePrefix("yd-"),
-                        liked = live?.let { vm.radioLiked(it, all) } ?: all.any { it.track.remote == id.removePrefix("yd-") && it.track.liked },
+                        remote = parsed?.second,
+                        source = parsed?.first ?: "ya",
+                        liked = live?.let { vm.radioLiked(it, all) }
+                            ?: parsed?.let { (src, remote) ->
+                                all.any { it.track.remote == remote && it.track.source == src && it.track.liked }
+                            } ?: false,
                     ),
                     null,
                     null,
@@ -196,13 +202,13 @@ fun App(vm: Model) {
             vm.notice.value = "Сохраните файл в медиатеку, чтобы поставить лайк"
             return
         }
-        if (id.startsWith("yd-")) {
+        if (parseTrackKey(id) != null) {
             // Лайк стримовому треку волны: добавляется в медиатеку и синхронизируется, затем
             // трек попадёт в автозагрузку.
             val meta = p?.currentMediaItem?.mediaMetadata
             vm.collectRemote(
                 io.exempale.provider.Remote(
-                    id.removePrefix("yd-"),
+                    parseTrackKey(id)!!.second,
                     meta?.title?.toString().orEmpty(),
                     meta?.artist?.toString().orEmpty(),
                     meta?.albumTitle?.toString().orEmpty(),
@@ -210,6 +216,9 @@ fun App(vm: Model) {
                     p?.displayDuration() ?: 0L,
                     null,
                     null,
+                    null,
+                    emptyList(),
+                    parseTrackKey(id)!!.first,
                 )
             )
             return

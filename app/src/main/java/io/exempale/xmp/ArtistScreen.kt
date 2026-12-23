@@ -23,6 +23,7 @@ import io.exempale.provider.Album
 import io.exempale.provider.ArtistPage
 import io.exempale.provider.Performer
 import kotlinx.coroutines.CancellationException
+import io.exempale.provider.Sources
 
 @Composable
 fun ArtistPhoto(artist: Performer, size: Int) {
@@ -88,14 +89,17 @@ fun ArtistScreen(
         loading = true
         message = ""
         try {
-            val api = vm.repo.provider()
+            // Источник берём у самой карточки артиста: из поиска приходит «его» сервис.
+            val source = requested.source.ifBlank { "ya" }
+            val api = vm.repo.provider(source)
             val id =
                 requested.id
                     ?: api.search(requested.name)
                         .artists
-                        .singleOrNull { it.name.equals(requested.name, true) }
+                        .firstOrNull { it.name.equals(requested.name, true) }
                         ?.id
-            if (id != null) page = api.artist(id) else message = "Артист не найден в Яндекс Музыке"
+            if (id != null) page = api.artist(id)
+            else message = "Артист не найден в ${Sources.title(source)}"
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -170,7 +174,7 @@ fun ArtistScreen(
                     },Modifier.fillMaxWidth()) {
                         Text(if(subscribed) "Вы подписаны · Отписаться" else "Подписаться",color=Color.White)
                     }
-                    if (artist.id != null)
+                    if (artist.id != null && requested.source.ifBlank { "ya" } == Sources.YANDEX)
                         Button(
                             {
                                 vm.artistWave(artist)

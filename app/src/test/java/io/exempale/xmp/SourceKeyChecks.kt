@@ -1,0 +1,51 @@
+package io.exempale.xmp
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Ключи треков разных сервисов: mediaId и ключи очереди синхронизации. */
+class SourceKeyChecks {
+    @Test
+    fun yandexKeepsHistoricPrefix() {
+        assertEquals("yd-123", trackKey("ya", "123"))
+        assertEquals("yd-123", trackKey("ya", "123" as String?))
+        assertEquals(Pair("ya", "123"), parseTrackKey("yd-123"))
+    }
+
+    @Test
+    fun serviceIdsUseSourcePrefix() {
+        assertEquals("sc-42", trackKey("sc", "42"))
+        assertEquals("sp-abc", trackKey("sp", "abc"))
+        assertEquals("yt-dQw4w9WgXcQ", trackKey("yt", "dQw4w9WgXcQ"))
+        assertEquals(Pair("sc", "42"), parseTrackKey("sc-42"))
+        assertEquals(Pair("sp", "abc"), parseTrackKey("sp-abc"))
+    }
+
+    @Test
+    fun youtubeIdsKeepInnerDashes() {
+        // videoId YouTube может содержать дефис и подчёркивание — их нельзя потерять.
+        val key = trackKey("yt", "ab-_-XYZ789")
+        assertEquals("yt-ab-_-XYZ789", key)
+        assertEquals(Pair("yt", "ab-_-XYZ789"), parseTrackKey(key!!))
+    }
+
+    @Test
+    fun nonTrackKeysDoNotParse() {
+        assertNull(parseTrackKey("stream-medved"))
+        assertNull(parseTrackKey("device-1"))
+        assertNull(parseTrackKey("stream-abc"))
+        assertNull(parseTrackKey("abc-def"))
+    }
+
+    @Test
+    fun syncKeysAreNamespacedForOtherServices() {
+        assertEquals("123", syncKey("ya", "123"))
+        assertEquals("sc-42", syncKey("sc", "42"))
+        assertEquals(Pair("ya", "123"), parseSyncKey("123"))
+        assertEquals(Pair("sc", "42"), parseSyncKey("sc-42"))
+        assertEquals(Pair("yt", "ab-_-XYZ789"), parseSyncKey("yt-ab-_-XYZ789"))
+    }
+}

@@ -15,6 +15,7 @@ import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import io.exempale.provider.Sources
 
 fun digest(bytes: ByteArray) =
     java.math
@@ -97,7 +98,7 @@ suspend fun enqueuePriority(repo: Repository, track: Track, manual: Boolean = fa
     val remote = track.remote ?: return
     if ((!manual && !track.liked) || repo.dao.audio(track.id) != null) return
     val c = repo.context
-    val id = "yd-$remote"
+    val id = requireNotNull(trackKey(track.source, remote))
     val current = repo.dao.transfer(id)
     if (current?.state?.startsWith("Загрузка") == true || current?.state == "Импорт" || current?.state?.startsWith("Запрос") == true) return
     repo.dao.saveTask(DownloadTask(id, "Приоритетная загрузка"))
@@ -115,7 +116,12 @@ suspend fun enqueuePriority(repo: Repository, track: Track, manual: Boolean = fa
  */
 suspend fun enqueueLiked(repo: Repository) {
     val c = repo.context
-    if (!c.getSharedPreferences("private", 0).contains("auth")) return
+    val prefs = c.getSharedPreferences("private", 0)
+    val anyService =
+        prefs.contains("auth") ||
+            setOf(Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE)
+                .any { prefs.getBoolean("svc-$it", false) }
+    if (!anyService) return
     if (c.settings.data.first()[booleanPreferencesKey("autoDl")] == false) return
     val wm = WorkManager.getInstance(c)
     val constraints =
@@ -126,7 +132,7 @@ suspend fun enqueueLiked(repo: Repository) {
     for (song in repo.dao.songs().first()) {
         val remote = song.track.remote ?: continue
         if (!song.track.liked || song.path != null) continue
-        val id = "yd-$remote"
+        val id = requireNotNull(trackKey(song.track.source, remote))
         val current = repo.dao.transfer(id)
         if (current != null && current.state in setOf("Готово", "Ошибка", "Пауза")) continue
         if (current == null) repo.dao.saveTask(DownloadTask(id, "В очереди"))
@@ -140,8 +146,8 @@ suspend fun enqueueLiked(repo: Repository) {
         )
     }
     for (task in repo.dao.transfers().first()) {
-        if (!task.id.startsWith("yd-")) continue
-        val track = repo.dao.byRemote(task.id.removePrefix("yd-"))
+        val parsed = parseTrackKey(task.id) ?: continue
+        val track = repo.dao.byRemote(parsed.second, parsed.first)
         val terminal =
             task.state == "Готово" || task.state == "Ошибка" || task.state.endsWith("подписка Плюс")
         val obsolete =
@@ -269,7 +275,7 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             var file: File? = null
             try {
                 if (dao.transfer(id)?.state == "Пауза") return@withContext Result.success()
-                if (id.startsWith("yd-")) return@withContext downloadLiked(repo, id)
+                if (parseTrackKey(id) != null) return@withContext downloadLiked(repo, id)
                 val spec =
                     Vault(c, "src-$id").read()?.split("\n") ?: return@withContext Result.failure()
                 val url = publicAudio(spec.first())
@@ -397,8 +403,8 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         withContext(Dispatchers.IO) {
             val c = repo.context
             val dao = repo.dao
-            val remote = id.removePrefix("yd-")
-            val track = dao.byRemote(remote) ?: return@withContext Result.failure()
+            val (source, remote) = parseTrackKey(id) ?: return@withContext Result.failure()
+            val track = dao.byRemote(remote, source) ?: return@withContext Result.failure()
             if (dao.audio(track.id) != null) { dao.progress(id, "Готово", 0); return@withContext Result.success() }
             val prefs = c.settings.data.first()
             val cap = prefs[intPreferencesKey("dlq")].takeIf { it != 0 }
@@ -417,7 +423,7 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             }
             val api =
                 try {
-                    repo.provider()
+                    repo.provider(source)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -427,6 +433,8 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             val dir = stage(c, id).apply { mkdirs() }
             var last: Exception? = null
             var offered = false
+            // Ссылки других сервисов ведут на их CDN: разрешаем редиректы на любой HTTPS-адрес.
+            val ownRedirects = source == "ya"
 
             // Одна попытка скачать по готовой ссылке. true — успех; Paused пробрасывается выше.
             suspend fun attempt(url: String, ext: String, label: String): Boolean {
@@ -434,7 +442,7 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 try {
                     netCheck()
                     dao.progress(id, "Загрузка · $label", 0)
-                    pull(url, part) { read, _ ->
+                    pull(url, part, ownRedirects) { read, _ ->
                         if (dao.progress(id, "Загрузка · $label", read) == 0) throw Paused()
                         netCheck()
                     }
@@ -446,7 +454,7 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     val actualExt = audioExtension(part) ?: throw IOException("не аудио")
                     val destination = File(repo.dir, "${track.id}-$hash.$actualExt")
                     repo.db.withTransaction {
-                        val current = dao.byRemote(remote) ?: error("track missing")
+                        val current = dao.byRemote(remote, source) ?: error("track missing")
                         if (!destination.exists()) check(part.renameTo(destination))
                         val path = destination.path
                         dao.file(AudioFile(current.id, path, bytes, hash))
@@ -470,8 +478,8 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             }
 
             try {
-                // Основной путь — get-file-info: готовые ссылки, качество выбирает сервер.
-                for (tier in tiers(cap)) {
+                // Основной путь — готовые ссылки сервиса: качество выбирается по настройке.
+                for (tier in downloadTiers(source, cap)) {
                     ensureActive()
                     dao.progress(id, "Запрос · ${tier.label}", 0)
                     val urls =
@@ -488,40 +496,46 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     for (u in urls) if (attempt(u, tier.ext, tier.label))
                         return@withContext Result.success()
                 }
-                // Запасной путь — классический download-info с подписанным XML.
-                val variants =
-                    try {
-                        pickVariants(api.downloadInfo(remote), cap)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        last = e
-                        emptyList()
-                    }
-                for (v in variants) {
-                    ensureActive()
-                    if (v.preview) continue
-                    offered = true
-                    dao.progress(id, "Получение ссылки · ${v.codec} ${v.kbps}", 0)
-                    val link =
+                // Запасной путь для Яндекса — классический download-info с подписанным XML.
+                if (source == "ya") {
+                    val variants =
                         try {
-                            Storage.direct(v)
+                            pickVariants(api.downloadInfo(remote), cap)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             last = e
-                            continue
+                            emptyList()
                         }
-                    val ext = v.codec.take(6).filter { it.isLetterOrDigit() }.ifBlank { "bin" }
-                    if (attempt(link, ext, "${v.codec} ${v.kbps}"))
-                        return@withContext Result.success()
+                    for (v in variants) {
+                        ensureActive()
+                        if (v.preview) continue
+                        offered = true
+                        dao.progress(id, "Получение ссылки · ${v.codec} ${v.kbps}", 0)
+                        val link =
+                            try {
+                                Storage.resolve(v)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                last = e
+                                continue
+                            }
+                        val ext = v.codec.take(6).filter { it.isLetterOrDigit() }.ifBlank { "bin" }
+                        if (attempt(link, ext, "${v.codec} ${v.kbps}"))
+                            return@withContext Result.success()
+                    }
                 }
             } catch (e: Paused) {
                 return@withContext Result.success()
             }
             if (!offered && last == null) {
-                // Сервис не отдал ни одного варианта: обычно у аккаунта нет подписки Плюс.
-                dao.progress(id, "Нет вариантов · нужна подписка Плюс", 0)
+                val reason =
+                    when (source) {
+                        "sp" -> "Нет вариантов · нужен Spotify Premium и плеер этой сборки"
+                        else -> "Нет вариантов · нужна подписка Плюс"
+                    }
+                dao.progress(id, reason, 0)
                 return@withContext Result.success()
             }
             val e = last ?: IOException()
@@ -531,7 +545,7 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         }
 }
 
-/** Уровни качества get-file-info в порядке попыток. cap = null — лучшее доступное. */
+/** Уровни качества в порядке попыток. cap = null — лучшее доступное. */
 private class Tier(
     val quality: String,
     val codecs: List<String>,
@@ -539,20 +553,32 @@ private class Tier(
     val ext: String,
 )
 
-private fun tiers(cap: Int?): List<Tier> =
-    when (cap) {
-        320 ->
-            listOf(
-                Tier("hq", listOf("mp3"), "MP3 320", "mp3"),
-                Tier("nq", listOf("aac", "he-aac", "mp3"), "AAC/MP3", "m4a"),
-            )
-        null ->
-            listOf(
-                Tier("lossless", listOf("flac"), "FLAC", "flac"),
-                Tier("hq", listOf("mp3"), "MP3 320", "mp3"),
-                Tier("nq", listOf("aac", "he-aac", "mp3"), "AAC/MP3", "m4a"),
-            )
-        else -> listOf(Tier("nq", listOf("aac", "he-aac", "mp3"), "AAC/MP3", "m4a"))
+private fun downloadTiers(source: String, cap: Int?): List<Tier> =
+    when (source) {
+        "sc" ->
+            if (cap == null || cap > 192)
+                listOf(Tier("hq", listOf("mp3"), "MP3", "mp3"), Tier("nq", listOf("aac", "mp3"), "AAC/MP3", "mp3"))
+            else listOf(Tier("nq", listOf("aac", "mp3"), "AAC/MP3", "mp3"))
+        "yt" ->
+            if (cap == null || cap > 192)
+                listOf(Tier("hq", listOf("m4a", "opus"), "M4A/Opus", "m4a"), Tier("nq", listOf("m4a", "opus", "mp3"), "M4A/Opus", "m4a"))
+            else listOf(Tier("nq", listOf("m4a", "opus", "mp3"), "M4A/Opus", "m4a"))
+        "sp" -> listOf(Tier("hq", listOf("ogg_vorbis", "mp3"), "OGG", "ogg"))
+        else ->
+            when (cap) {
+                320 ->
+                    listOf(
+                        Tier("hq", listOf("mp3"), "MP3 320", "mp3"),
+                        Tier("nq", listOf("aac", "he-aac", "mp3"), "AAC/MP3", "m4a"),
+                    )
+                null ->
+                    listOf(
+                        Tier("lossless", listOf("flac"), "FLAC", "flac"),
+                        Tier("hq", listOf("mp3"), "MP3 320", "mp3"),
+                        Tier("nq", listOf("aac", "he-aac", "mp3"), "AAC/MP3", "m4a"),
+                    )
+                else -> listOf(Tier("nq", listOf("aac", "he-aac", "mp3"), "AAC/MP3", "m4a"))
+            }
     }
 
 private fun sha256File(f: File): String {
@@ -587,14 +613,25 @@ private fun audioExtension(f: File): String? {
     }
 }
 
-/** Качает ссылку хранилища с ручным переходом по редиректам внутри *.yandex.* */
-private suspend fun pull(url: String, part: File, onChunk: suspend (Long, Long) -> Unit): Long {
+/**
+ * Качает ссылку хранилища с ручным переходом по редиректам. Для Яндекса адрес обязан оставаться
+ * внутри *.yandex.*; другим сервисам разрешены их CDN, а локальному мосту Spotify — http на
+ * 127.0.0.1.
+ */
+private suspend fun pull(
+    url: String,
+    part: File,
+    yandexOnly: Boolean = true,
+    onChunk: suspend (Long, Long) -> Unit,
+): Long {
     var target = url
-    var con: HttpsURLConnection? = null
+    var con: java.net.HttpURLConnection? = null
     try {
         var hops = 0
         while (true) {
-            val c = URI(target).toURL().openConnection() as HttpsURLConnection
+            val uri = URI(target)
+            val c =
+                uri.toURL().openConnection() as java.net.HttpURLConnection
             con = c
             c.connectTimeout = 10000
             c.readTimeout = 16000
@@ -606,12 +643,16 @@ private suspend fun pull(url: String, part: File, onChunk: suspend (Long, Long) 
                 c.disconnect()
                 con = null
                 require(++hops < 4)
-                val next = URI(target).resolve(loc)
-                require(next.scheme == "https")
-                require(
-                    next.host?.endsWith(".yandex.net") == true ||
-                        next.host?.endsWith(".yandex.ru") == true
-                )
+                val next = uri.resolve(loc)
+                val loopback =
+                    (next.host == "127.0.0.1" || next.host == "localhost") && next.scheme == "http"
+                require(next.scheme == "https" || loopback)
+                if (yandexOnly && !loopback) {
+                    require(
+                        next.host?.endsWith(".yandex.net") == true ||
+                            next.host?.endsWith(".yandex.ru") == true
+                    )
+                }
                 target = next.toString()
                 continue
             }

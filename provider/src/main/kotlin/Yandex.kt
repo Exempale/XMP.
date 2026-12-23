@@ -17,12 +17,25 @@ data class Remote(
     val year: Int?,
     val albumId: String? = null,
     val performers: List<Performer> = emptyList(),
+    /** Код сервиса-источника: ya, sc, sp, yt. */
+    val source: String = Sources.YANDEX,
 )
 
-data class Album(val id: String?, val title: String, val artist: String, val cover: String?)
+data class Album(
+    val id: String?,
+    val title: String,
+    val artist: String,
+    val cover: String?,
+    val source: String = Sources.YANDEX,
+)
 data class Station(val id: String, val name: String)
 
-data class Performer(val id: String?, val name: String, val photo: String? = null)
+data class Performer(
+    val id: String?,
+    val name: String,
+    val photo: String? = null,
+    val source: String = Sources.YANDEX,
+)
 data class ArtistPage(
     val artist: Performer,
     val tracks: List<Remote>,
@@ -84,10 +97,6 @@ internal interface Wire {
     @FormUrlEncoded
     suspend fun post(@Url path: String, @Field("track-ids") ids: List<String>): ResponseBody
 }
-
-private fun JsonElement.str(key: String) = jsonObject[key]?.jsonPrimitive?.contentOrNull
-
-private fun JsonElement.array(key: String) = jsonObject[key]?.let { it as? JsonArray }.orEmpty()
 
 private fun parseAlbum(entry: JsonElement): Album? {
     val id = entry.str("id") ?: return null

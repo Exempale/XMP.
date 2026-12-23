@@ -25,10 +25,22 @@ import io.exempale.provider.Performer
 import io.exempale.provider.Remote
 import io.exempale.provider.Album
 import kotlinx.coroutines.delay
+import io.exempale.provider.Sources
 
 fun Remote.asSong() =
     Song(
-        Track("yd-$id", title, artist, album, ms, cover, id, genre = genre, year = year),
+        Track(
+            requireNotNull(trackKey(source, id)),
+            title,
+            artist,
+            album,
+            ms,
+            cover,
+            id,
+            source,
+            genre = genre,
+            year = year,
+        ),
         null,
         null,
         null,
@@ -42,12 +54,25 @@ fun Remote.asSong() =
         0,
     )
 
-fun Track.asRemote() = Remote(requireNotNull(remote), title, artist, album, art, ms, genre, year)
+fun Track.asRemote() =
+    Remote(
+        requireNotNull(remote),
+        title,
+        artist,
+        album,
+        art,
+        ms,
+        genre,
+        year,
+        null,
+        emptyList(),
+        source,
+    )
 
 fun Model.toggleSong(s: Song) {
     val t = s.track
     when {
-        t.id.startsWith("yd-") && t.remote != null -> collectRemote(t.asRemote())
+        t.remote != null && songs.value.none { it.track.id == t.id } -> collectRemote(t.asRemote())
         t.id.startsWith("device-") -> load(listOf(android.net.Uri.parse(s.path)), false, "♥")
         else ->
             task {
@@ -57,9 +82,31 @@ fun Model.toggleSong(s: Song) {
     }
 }
 
+/** Короткие подписи сервисов для чипов и значков треков. */
+fun serviceLabel(source: String) =
+    when (source) {
+        Sources.YANDEX -> "Яндекс"
+        Sources.SOUNDCLOUD -> "SoundCloud"
+        Sources.SPOTIFY -> "Spotify"
+        Sources.YOUTUBE -> "YouTube"
+        else -> source
+    }
+
+/** Значок музыкального сервиса у композиции; у треков Яндекса не показывается. */
 @Composable
-private fun SearchLogo() {
-    val glyphs = remember {
+internal fun ServiceBadge(source: String) {
+    if (source == Sources.YANDEX) return
+    Box(
+        Modifier.clip(RoundedCornerShape(7.dp))
+            .background(Panel)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(serviceLabel(source), fontSize = 10.sp, color = Ink, maxLines = 1)
+    }
+}
+
+@Composable
+private fun SearchLogo() {    val glyphs = remember {
         listOf(
                 "11111/10001/10001/10001/10001/10001/10001",
                 "01110/10001/10001/10001/10001/10001/01110",
@@ -103,6 +150,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
     }
     val results by vm.results.collectAsStateWithLifecycle()
     val loading by vm.searching.collectAsStateWithLifecycle()
+    val source by vm.searchSource.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
     val links by vm.links.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
@@ -126,8 +174,8 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
         focus.clearFocus()
     }
     BackHandler(!home) { reset() }
-    LaunchedEffect(term) {
-        if (term.isNotEmpty() && !link && authorized) {
+    LaunchedEffect(term, source) {
+        if (term.isNotEmpty() && !link) {
             delay(300)
             if (term != vm.query) vm.search(term)
         }
@@ -265,6 +313,22 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                         scan()
                         browse = "На телефоне"
                     }
+            }
+        }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            itemsIndexed(
+                listOf(Sources.YANDEX, Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE)
+            ) { _, src ->
+                Box(
+                    Modifier.clip(RoundedCornerShape(15.dp))
+                        .background(if (source == src) Ruby else Panel)
+                        .clickable { vm.setSource(src) }
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                ) {
+                    Text(serviceLabel(src), fontSize = 13.sp, color = Color.White)
+                }
             }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -421,6 +485,10 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                                         }
                                     }
                                     if (t.ms > 0) Text(" · "+clock(t.ms),color = Ink,fontSize = 13.sp)
+                                    if (t.source != Sources.YANDEX) {
+                                        Spacer(Modifier.width(7.dp))
+                                        ServiceBadge(t.source)
+                                    }
                                 }
                             }
                             HeartButton(t.liked) { vm.toggleSong(song) }

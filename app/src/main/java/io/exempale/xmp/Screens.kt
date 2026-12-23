@@ -26,6 +26,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.*
+import io.exempale.provider.Sources
 
 private fun String.searchForm() = lowercase().replace('ё','е')
 private val wordSeparator = Regex("""\s+""")
@@ -440,12 +441,15 @@ fun Downloads(vm: Model, all: List<Song>, showHeading: Boolean = true) {
     val names =
         remember(libraryTransfers, all) {
             libraryTransfers.associate { d ->
+                val parsed = parseTrackKey(d.id)
                 d.id to
-                    if (d.id.startsWith("yd-"))
-                        all.find { it.track.id == "ym-" + d.id.removePrefix("yd-") }
+                    if (parsed != null) {
+                        val (src, remote) = parsed
+                        all.find { it.track.remote == remote && it.track.source == src }
                             ?.track
-                            ?.let { "♥ ${it.artist} — ${it.title}" } ?: "Трек Яндекса"
-                    else ""
+                            ?.let { "♥ ${it.artist} — ${it.title}" }
+                            ?: "Трек ${Sources.title(src)}"
+                    } else ""
             }
         }
     val shown = libraryTransfers.take(40)
