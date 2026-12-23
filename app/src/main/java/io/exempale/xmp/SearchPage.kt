@@ -92,17 +92,29 @@ fun serviceLabel(source: String) =
         else -> source
     }
 
-/** Значок музыкального сервиса у композиции; у треков Яндекса не показывается. */
+/** Значок источника композиции. */
 @Composable
 internal fun ServiceBadge(source: String) {
-    if (source == Sources.YANDEX) return
-    Box(
-        Modifier.clip(RoundedCornerShape(7.dp))
-            .background(Panel)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-    ) {
-        Text(serviceLabel(source), fontSize = 10.sp, color = Ink, maxLines = 1)
+    val icon = when (source) {
+        Sources.YANDEX -> R.drawable.service_ya
+        Sources.SOUNDCLOUD -> R.drawable.service_sc
+        Sources.SPOTIFY -> R.drawable.service_sp
+        Sources.YOUTUBE -> R.drawable.service_yt
+        else -> return
     }
+    Icon(
+        androidx.compose.ui.res.painterResource(icon),
+        Sources.title(source),
+        Modifier.size(20.dp),
+        tint = Color.Unspecified,
+    )
+}
+
+internal fun mergeSearchTracks(source: String, local: List<Song>, remote: List<Remote>): List<Song> {
+    val saved = local.filter { it.track.remote != null && it.track.source == source }
+    val byRemote = saved.associateBy { it.track.remote }
+    return (saved + remote.filter { it.source == source }.map { byRemote[it.id] ?: it.asSong() })
+        .distinctBy { it.track.remote }
 }
 
 @Composable
@@ -150,6 +162,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
     }
     val results by vm.results.collectAsStateWithLifecycle()
     val loading by vm.searching.collectAsStateWithLifecycle()
+    val searchError by vm.searchError.collectAsStateWithLifecycle()
     val source by vm.searchSource.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
     val links by vm.links.collectAsStateWithLifecycle()
@@ -177,7 +190,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
     LaunchedEffect(term, source) {
         if (term.isNotEmpty() && !link) {
             delay(300)
-            if (term != vm.query) vm.search(term)
+            if (term != vm.query) vm.search(term, source = source)
         }
     }
     LaunchedEffect(term, browse) {
@@ -188,9 +201,8 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
     }
     val online = if (term.isNotEmpty() && term == vm.query) results else null
     val hits =
-        remember(library, term, online, browse, links) {
+        remember(library, term, online, browse, links, source) {
             if (home) return@remember emptyList<Song>()
-            val saved = library.filter { it.track.remote != null }.associateBy { it.track.remote }
             val ids = links.filter { it.list == browse }.map { it.id }.toSet()
             if (browse.isNotEmpty() && browse != "На телефоне") {
                 val indexed = library.associateBy { it.track.id }
@@ -203,16 +215,13 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                         browse == "На телефоне" -> it.path != null
                         browse.isNotEmpty() -> t.id in ids
                         else ->
-                            listOf(t.title, t.artist, t.album).any { value ->
+                            t.source == source && t.remote != null && listOf(t.title, t.artist, t.album).any { value ->
                                 value.contains(term, true)
                             }
                     }
                 }
-            val combined =
-                (local + online?.songs.orEmpty().map { saved[it.id] ?: it.asSong() }).distinctBy {
-                    it.track.remote ?: it.track.id
-                }
-            combined
+            if (browse.isNotEmpty()) local
+            else mergeSearchTracks(source, local, online?.songs.orEmpty())
         }
     val artists =
         remember(hits, online) {
@@ -221,22 +230,22 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
             val names = remote.map { it.name.lowercase() }.toSet()
             remote + hits.filter { song -> online?.songs?.none { it.id == song.track.remote && it.performers.isNotEmpty() } != false }.map { it.track.artist }.distinctBy { it.lowercase() }
                 .filter { it.isNotBlank() && it.lowercase() !in names && it.contains(term,true) }
-                .map { Performer(null,it) }
+                .map { Performer(null,it, source = source) }
         }
     val albums =
         remember(hits, online) {
             val remoteAlbums = online?.albums.orEmpty() + online?.songs.orEmpty().mapNotNull { song ->
-                song.albumId?.let { Album(it,song.album,song.artist,song.cover) }
+                song.albumId?.let { Album(it,song.album,song.artist,song.cover,song.source) }
             }
             val localAlbums = hits.map { it.track }.filter { t ->
                 t.album.isNotBlank() && remoteAlbums.none { it.title == t.album && it.artist == t.artist }
-            }.map { Album(null,it.album,it.artist,it.art) }
+            }.map { Album(null,it.album,it.artist,it.art,it.source) }
             (remoteAlbums.distinctBy { it.id } + localAlbums.distinctBy { it.title to it.artist })
                 .filter { it.title.isNotBlank() }
         }
-    val playlists = lists.filter { it.name.contains(term, true) }
+    val playlists = lists.filter { list -> list.name.contains(term, true) && links.any { link -> link.list == list.name && library.any { it.track.id == link.id && it.track.source == source && it.track.remote != null } } }
     val state = rememberLazyListState()
-    LaunchedEffect(term, browse, tab) { state.scrollToItem(0) }
+    LaunchedEffect(term, browse, tab, source) { state.scrollToItem(0) }
     fun choose(value: String) {
         q = value
         browse = ""
@@ -252,7 +261,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
         }
     }
     if (section.isNotEmpty() || album != null) {
-        DiscoveryScreen(vm,section,album,library,more) {
+        DiscoveryScreen(vm,section,album,library,more, source) {
             section = ""
             album = null
         }
@@ -331,6 +340,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                 }
             }
         }
+        Spacer(Modifier.height(8.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             itemsIndexed(
                 listOf(if (home) "Везде" else "Все", "Треки", "Артисты", "Альбомы", "Плейлисты")
@@ -351,6 +361,12 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
             }
         }
         if (loading && !home) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (!home && searchError.isNotEmpty() && !link) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(searchError, Modifier.weight(1f), color = Ink, fontSize = 12.sp)
+                TextButton({ vm.search(term, source = source) }) { Text("Повторить") }
+            }
+        }
         LazyColumn(
             Modifier.weight(1f),
             state = state,

@@ -169,7 +169,7 @@ fun discovery(
     played: Set<String> = emptySet(),
     includeFrequent: Boolean = false,
 ): List<io.exempale.provider.Remote> {
-    val byRemote = library.filter { it.track.remote != null }.associateBy { it.track.remote }
+    val byRemote = library.filter { it.track.remote != null }.associateBy { it.track.source to it.track.remote }
     val favorites = library.filter {
         !it.track.banned && (it.track.liked || (includeFrequent && it.countPlayed - it.skips >= 3))
     }
@@ -181,8 +181,8 @@ fun discovery(
     return rows
         .distinctBy { it.id }
         .filter { r ->
-            val saved = byRemote[r.id] ?: library.firstOrNull { matches(it.track,r.title,r.artist,r.ms) }
-            val heard = "yd-"+r.id in played || (saved?.countPlayed ?: 0) > 0
+            val saved = byRemote[r.source to r.id] ?: library.firstOrNull { matches(it.track,r.title,r.artist,r.ms) }
+            val heard = trackKey(r.source, r.id) in played || (saved?.countPlayed ?: 0) > 0
             saved?.track?.banned != true &&
                 (p.downloaded || saved?.path == null) &&
                 p.allowsHistory(heard) &&
@@ -194,10 +194,10 @@ fun discovery(
                         (genres.isEmpty() || r.genre?.lowercase() in genres)))
         }
         .sortedByDescending { r ->
-            val s = byRemote[r.id]
+            val s = byRemote[r.source to r.id]
             val extraFit = (s?.bass?.let { 1 - abs(it - p.values[6]/100f) } ?: .5f) * 20 +
                 (s?.track?.popularity?.let { 100 - abs(it - p.values[5]) } ?: 50) * .2 -
-                (if ("yd-"+r.id in played) (100-p.values[7])*.35 else 0.0)
+                (if (trackKey(r.source, r.id) in played) (100-p.values[7])*.35 else 0.0)
             val genreAffinity = r.genre?.lowercase()?.let { taste[it] } ?: 0
             val energyFit = s?.energy?.let { 1 - abs(it - p.values[2] / 100f) } ?: 0.5f
             val moodFit = s?.track?.mood?.let { 100 - abs(it - p.values[3]) } ?: 50
@@ -208,8 +208,8 @@ fun discovery(
 }
 
 fun remoteIsNew(r: io.exempale.provider.Remote, library: List<Song>, played: Set<String>): Boolean =
-    "yd-${r.id}" !in played && library.none {
-        (it.track.remote == r.id || matches(it.track, r.title, r.artist, r.ms) ||
+    trackKey(r.source, r.id) !in played && library.none {
+        ((it.track.source == r.source && it.track.remote == r.id) || matches(it.track, r.title, r.artist, r.ms) ||
             ((it.track.ms<=0 || r.ms<=0) && it.track.title.equals(r.title,true) && it.track.artist.equals(r.artist,true))) && !isNew(it)
     }
 

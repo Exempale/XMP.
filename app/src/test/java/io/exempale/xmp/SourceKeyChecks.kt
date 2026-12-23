@@ -9,6 +9,18 @@ import org.junit.Test
 /** Ключи треков разных сервисов: mediaId и ключи очереди синхронизации. */
 class SourceKeyChecks {
     @Test
+    fun searchResultsUseOnlySelectedService() {
+        val ya = io.exempale.provider.Remote("42", "Song", "Artist", "", null, 1000, null, null)
+        val sc = ya.copy(source = "sc")
+        val saved = ya.asSong().copy(track = ya.asSong().track.copy(liked = true))
+        val selected = mergeSearchTracks("sc", listOf(saved), listOf(ya, sc))
+        assertEquals(listOf("sc"), selected.map { it.track.source })
+        assertFalse(selected.single().track.liked)
+        val yandex = mergeSearchTracks("ya", listOf(saved), listOf(ya, sc))
+        assertTrue(yandex.single().track.liked)
+    }
+
+    @Test
     fun yandexKeepsHistoricPrefix() {
         assertEquals("yd-123", trackKey("ya", "123"))
         assertEquals("yd-123", trackKey("ya", "123" as String?))

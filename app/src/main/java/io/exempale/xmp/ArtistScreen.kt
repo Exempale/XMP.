@@ -111,14 +111,14 @@ fun ArtistScreen(
     val artist = page?.artist?.let { it.copy(photo = it.photo ?: requested.photo) } ?: requested
     val tracks =
         remember(page, library) {
-            val saved = library.filter { it.track.remote != null }.associateBy { it.track.remote }
+            val saved = library.filter { it.track.remote != null }.associateBy { it.track.source to it.track.remote }
             page
                 ?.tracks
-                ?.map { saved[it.id] ?: it.asSong() }
+                ?.map { saved[it.source to it.id] ?: it.asSong() }
                 .orEmpty()
                 .ifEmpty {
                     library
-                        .filter { it.track.artist.equals(artist.name, true) }
+                        .filter { it.track.source == artist.source && it.track.artist.equals(artist.name, true) }
                         .sortedByDescending { it.countPlayed }
                 }
         }
@@ -129,7 +129,7 @@ fun ArtistScreen(
                     .map { it.track }
                     .filter { it.album.isNotBlank() }
                     .distinctBy { it.album }
-                    .map { Album(null, it.album, it.artist, it.art) }
+                    .map { Album(null, it.album, it.artist, it.art, it.source) }
             }
         }
     val similar = page?.similar.orEmpty()

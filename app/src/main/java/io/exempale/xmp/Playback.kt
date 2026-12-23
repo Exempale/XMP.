@@ -270,9 +270,9 @@ class Playback : MediaLibraryService(), Player.Listener {
     private var anchors = emptyList<Song>()
     private var seedOffset = 0
 
-    private suspend fun recommendationsFrom(seeds: List<Song>): List<io.exempale.provider.Remote> =
+    private suspend fun recommendationsFrom(seeds: List<Song>, source: String): List<io.exempale.provider.Remote> =
         coroutineScope {
-            val api = repo.provider()
+            val api = repo.provider(source)
             val selected = List(minOf(3, seeds.size)) { seeds[(seedOffset + it) % seeds.size] }
             seedOffset = (seedOffset + selected.size) % seeds.size
             selected
@@ -281,7 +281,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                         try {
                             val t = song.track
                             val remote =
-                                t.remote
+                                t.remote?.takeIf { t.source == source }
                                     ?: api.search(t.artist + " " + t.title)
                                         .songs
                                         .firstOrNull { matches(t, it.title, it.artist, it.ms) }
@@ -311,18 +311,18 @@ class Playback : MediaLibraryService(), Player.Listener {
         excluded: Set<String>,
         played: Set<String>,
     ): List<MediaItem> {
-        val api = repo.provider()
+        val api = repo.provider(artist.source)
         val artistId = requireNotNull(artist.id)
         val ticket = waveTicket
         val pool = songs
-        val local = pool.filter { it.path != null }.associateBy { it.track.remote }
+        val local = pool.filter { it.path != null }.associateBy { it.track.source to it.track.remote }
         suspend fun available(): List<io.exempale.provider.Remote> {
             val catalog = artistCatalog
             return withContext(Dispatchers.Default) {
                 discovery(catalog, pool, profile, played)
                     .filter {
                         trackKey(it.source, it.id) !in excluded &&
-                            local[it.id]?.track?.id !in excluded
+                            local[it.source to it.id]?.track?.id !in excluded
                     }
             }
         }
@@ -354,10 +354,10 @@ class Playback : MediaLibraryService(), Player.Listener {
             }
         }
         chosen = chosen.take(limit)
-        val streams = streamItems(repo, chosen.filter { local[it.id] == null })
+        val streams = streamItems(repo, chosen.filter { local[it.source to it.id] == null })
         currentCoroutineContext().ensureActive()
         if (ticket != waveTicket) return emptyList()
-        val localItems = chosen.mapNotNull { local[it.id]?.item() }
+        val localItems = chosen.mapNotNull { local[it.source to it.id]?.item() }
         verifiedArtistLocalIds = verifiedArtistLocalIds + localItems.map { it.mediaId }
         return waveQueue(
             localItems,
@@ -415,8 +415,8 @@ class Playback : MediaLibraryService(), Player.Listener {
             if (selected.mode == "OFFLINE") emptyList()
             else
                 runCatching {
-                        if (anchors.isEmpty()) recommendationRows(repo.provider(), pool, seed, kind)
-                        else recommendationsFrom(anchors)
+                        if (anchors.isEmpty()) recommendationRows(repo.provider(selected.source), pool.filter { it.track.source == selected.source }, seed?.takeIf { it.track.source == selected.source }, kind)
+                        else recommendationsFrom(anchors, selected.source)
                     }
                     .getOrDefault(emptyList())
         val shown = withContext(Dispatchers.Default) { discovery(rows, pool, selected, played) }
@@ -424,12 +424,12 @@ class Playback : MediaLibraryService(), Player.Listener {
             diverseArtists(
                     shown.filter { r ->
                         anchors.none {
-                            it.track.remote == r.id || matches(it.track, r.title, r.artist, r.ms)
+                            (it.track.source == r.source && it.track.remote == r.id) || matches(it.track, r.title, r.artist, r.ms)
                         } &&
                             trackKey(r.source, r.id) !in excluded &&
                             pool.none {
                                 it.path != null &&
-                                    (it.track.remote == r.id ||
+                                    ((it.track.source == r.source && it.track.remote == r.id) ||
                                         matches(it.track, r.title, r.artist, r.ms))
                             }
                     },
@@ -452,7 +452,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                                 selected.mode == "OFFLINE" ||
                                 shown.isEmpty() ||
                                 shown.any {
-                                    it.id == localSong.track.remote ||
+                                    (it.source == localSong.track.source && it.id == localSong.track.remote) ||
                                         matches(localSong.track, it.title, it.artist, it.ms)
                                 })
                     }
@@ -478,7 +478,7 @@ class Playback : MediaLibraryService(), Player.Listener {
         if (
             wave ||
                 startJob?.isActive == true ||
-                (profile.mode != "OFFLINE" && !getSharedPreferences("private", 0).contains("auth"))
+                (profile.mode != "OFFLINE" && !getSharedPreferences("private", 0).let { if (profile.source == "ya") it.contains("auth") else it.getBoolean("svc-${profile.source}", false) })
         )
             return
         if (

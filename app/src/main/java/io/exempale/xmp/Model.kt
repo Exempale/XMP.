@@ -259,27 +259,34 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     val radioTab = MutableStateFlow(false)
     var page = 0
     val searching = MutableStateFlow(false)
+    val searchError = MutableStateFlow("")
     private var searchJob: Job? = null
     var query = ""
     val searchSource = MutableStateFlow(Sources.YANDEX)
 
     fun setSource(source: String) {
         if (searchSource.value == source) return
+        searchJob?.cancel()
+        query = ""
+        searchError.value = ""
         searchSource.value = source
         results.value = Results(emptyList(), emptyList(), emptyList())
         page = 0
-        if (query.isNotBlank()) search(query)
     }
 
     fun search(text: String, more: Boolean = false, source: String? = null) {
         searchJob?.cancel()
         searchJob = task {
             searching.value = true
+            searchError.value = ""
             try {
                 val src = source ?: searchSource.value
                 val index = if (more && text == query) page + 1 else 0
-                val r = repo.provider(src).search(text, index)
+                if (index == 0) results.value = Results(emptyList(), emptyList(), emptyList())
                 query = text
+                val r = repo.provider(src).search(text, index)
+                currentCoroutineContext().ensureActive()
+                if (src != searchSource.value) return@task
                 results.value =
                     if (index == 0) r
                     else r.copy(
@@ -290,6 +297,10 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 page = index
                 query = text
                 if (results.value.songs.isEmpty()) notice.value = "Нет результатов по трекам"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                searchError.value = failure(e)
             } finally {
                 searching.value = false
             }
@@ -596,7 +607,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     fun playMatch(r: Remote) {
         val match =
-            songs.value.firstOrNull { it.track.remote == r.id && it.path != null }
+            songs.value.firstOrNull { it.track.source == r.source && it.track.remote == r.id && it.path != null }
                 ?: songs.value.singleOrNull {
                     it.path != null && matches(it.track, r.title, r.artist, r.ms)
                 }

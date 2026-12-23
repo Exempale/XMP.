@@ -25,6 +25,7 @@ data class Profile(
     val values: List<Int> = listOf(70, 80, 65, 50, 45, 50, 50, 40, 65),
     val filters: List<String> = List(7) { "" },
     val downloaded: Boolean = true,
+    val source: String = "ya",
 )
 
 @Composable
@@ -128,6 +129,13 @@ fun Tune(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
+            Text("Источник рекомендаций", fontWeight = FontWeight.SemiBold)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf("ya", "sc", "yt")) { source ->
+                    FilterChip(p.source == source, { p = p.copy(source = source) }, { Text(serviceLabel(source)) })
+                }
+            }
+            Text("Spotify пока поддерживает каталог и перенос музыки.", color = Ink, fontSize = 12.sp)
             @Composable
             fun Adjust(i: Int, label: String, hint: String) {
                 Column(

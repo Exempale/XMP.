@@ -62,6 +62,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
     }
     var list by rememberSaveable(search) { mutableStateOf("") }
     var sort by remember { mutableIntStateOf(0) }
+    var librarySource by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<Song?>(null) }
@@ -100,7 +101,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                 .map { saved -> indexed[saved.track.id]?.copy(track = saved.track) ?: saved }
                 .let { songs -> when (sort) { 1 -> songs.sortedBy { it.track.title.lowercase() }; 2 -> songs.sortedBy { it.track.artist.lowercase() }; else -> songs } }
         }
-    val visible = remember(sorted, query) { filterSavedTracks(sorted, query) }
+    val visible = remember(sorted, query, librarySource) { filterSavedTracks(sorted, query).filter { librarySource.isEmpty() || (it.track.remote != null && it.track.source == librarySource) } }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         if (finding) {
             LaunchedEffect(Unit) { requester.requestFocus() }
@@ -188,6 +189,13 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
         }
         if (!search && tab==1) FollowedArtists(vm,openSearch,query)
         if (!search && tab==2) PlaylistsTab(vm,playable,lists,links,query,::closeSearch)
+        if (!search && tab==0) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf("", Sources.YANDEX, Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE)) { src ->
+                    FilterChip(librarySource == src, { librarySource = src }, { Text(if (src.isEmpty()) "Все" else serviceLabel(src)) })
+                }
+            }
+        }
         if (!search && tab==0) LazyColumn(state = scroll) {
                 if (visible.isEmpty())
                     item {
@@ -250,7 +258,10 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                                 schedule(vm.c)
                             }
                         }
-                        Btn(Icons.Outlined.MoreVert, "Действия") { vm.selected.value = s }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Btn(Icons.Outlined.MoreVert, "Действия") { vm.selected.value = s }
+                            if (t.remote != null) ServiceBadge(t.source)
+                        }
                     }
                 }
         }

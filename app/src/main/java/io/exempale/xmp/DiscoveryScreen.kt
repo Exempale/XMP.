@@ -91,6 +91,7 @@ fun DiscoveryScreen(
     album: Album?,
     library: List<Song>,
     more: (Song) -> Unit,
+    source: String = Sources.YANDEX,
     close: () -> Unit,
 ) {
     var station by remember { mutableStateOf<Station?>(null) }
@@ -115,7 +116,7 @@ fun DiscoveryScreen(
         loading = true
         try {
             // Альбом из поиска принадлежит своему сервису; подборки и чарты живут в Яндексе.
-            val albumSource = album?.source?.ifBlank { "ya" } ?: "ya"
+            val albumSource = album?.source?.ifBlank { source } ?: source
             val localAlbum = album != null && album.id == null
             if (localAlbum) {
                 val match =
@@ -137,7 +138,7 @@ fun DiscoveryScreen(
                 return@LaunchedEffect
             }
             val serviceConnected =
-                albumSource == "ya" && connected || albumSource != "ya" && album != null
+                albumSource == "ya" && connected || albumSource != "ya"
             if (!serviceConnected) {
                 problem =
                     if (albumSource == "ya") "Войдите в Яндекс Музыку в профиле"
@@ -145,8 +146,8 @@ fun DiscoveryScreen(
                 return@LaunchedEffect
             }
             val api = vm.repo.provider(albumSource)
-            if (menu && albumSource == "ya") {
-                if (choices.isEmpty()) choices = api.categories(section == "Жанры")
+            if (menu) {
+                if (choices.isEmpty()) choices = if (albumSource == "ya") api.categories(section == "Жанры") else api.stations()
                 return@LaunchedEffect
             }
             val id = album?.id
@@ -182,12 +183,12 @@ fun DiscoveryScreen(
         remember(rows, library, album) {
             if (localAlbum && rows.isEmpty())
                 library.filter {
-                    it.track.album == album?.title && it.track.artist == album?.artist
+                    it.track.source == album?.source && it.track.album == album?.title && it.track.artist == album?.artist
                 }
             else {
                 val saved =
-                    library.filter { it.track.remote != null }.associateBy { it.track.remote }
-                rows.map { saved[it.id] ?: it.asSong() }
+                    library.filter { it.track.remote != null }.associateBy { it.track.source to it.track.remote }
+                rows.map { saved[it.source to it.id] ?: it.asSong() }
             }
         }
     val list = rememberLazyListState()
