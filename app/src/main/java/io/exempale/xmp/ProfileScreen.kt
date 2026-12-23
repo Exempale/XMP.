@@ -293,9 +293,32 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                 }
                 ProfileSwitch(
                     "Нормализация по RMS",
-                    config[booleanPreferencesKey("norm")] ?: false,
+                    config[rmsEnabledKey] ?: false,
                 ) {
                     vm.setting("norm", it)
+                }
+                if (config[rmsEnabledKey] == true) {
+                    val savedLevel = rmsLevel(config)
+                    var level by remember(savedLevel) { mutableFloatStateOf(savedLevel.toFloat()) }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Уровень RMS", Modifier.weight(1f))
+                        Text("${level.toInt()} дБ", color = Red, fontWeight = FontWeight.Bold)
+                    }
+                    Slider(
+                        value = level,
+                        onValueChange = { level = it },
+                        onValueChangeFinished = { vm.setting(rmsLevelKey.name, level.toInt()) },
+                        valueRange = -24f..-6f,
+                        steps = 17,
+                        colors = SliderDefaults.colors(thumbColor = Red, activeTrackColor = Red),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Тише", color = Ink, fontSize = 12.sp)
+                        Text("Громче", color = Ink, fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { vm.setting(rmsLevelKey.name, DEFAULT_RMS) }) {
+                        Text("Вернуть $DEFAULT_RMS дБ", color = Red)
+                    }
                 }
                 Text("Таймер сна · минуты", fontSize = 13.sp)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {

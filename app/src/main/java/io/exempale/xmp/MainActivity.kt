@@ -180,9 +180,6 @@ fun App(vm: Model) {
             Audio.error.value = ""
         }
     }
-    LaunchedEffect(settings, p) {
-        Audio.engine?.normalize = settings[booleanPreferencesKey("norm")] == true
-    }
     val authenticated by vm.authenticated.collectAsStateWithLifecycle()
     val skip = settings[booleanPreferencesKey("onboardSkip")] == true
     val loginPromptRequired by vm.loginPromptRequired.collectAsStateWithLifecycle()

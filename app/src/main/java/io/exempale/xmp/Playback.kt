@@ -660,22 +660,19 @@ class Playback : MediaLibraryService(), Player.Listener {
             refreshCandidates(force = true)
     }
 
-    var normalize = false
-        set(v) {
-            field = v
-            gain()
-        }
+    private var rmsTarget: Int? = null
 
     private fun baseVolume(key: String? = id): Float {
-        if (!normalize) return 1f
-        val db = songs.find { it.track.id == key }?.db
-        return if (normalize && db != null)
-            Math.pow(10.0, (-18.0 - db) / 20).toFloat().coerceIn(.1f, 1f)
-        else 1f
+        val target = rmsTarget ?: return 1f
+        val remote = key?.takeIf { it.startsWith("yd-") }?.removePrefix("yd-")
+        val db = songs.find { it.track.id == key || (remote != null && it.track.remote == remote) }?.db
+            ?: return 1f
+        return Math.pow(10.0, (target - db.toDouble()) / 20).toFloat().coerceIn(.1f, 1f)
     }
 
-    fun gain() {
-        player.volume = baseVolume()
+    private fun gain() {
+        // During a crossfade both decks apply the target on the next fade tick.
+        if (blendDeck?.isPlaying != true) player.volume = baseVolume()
     }
 
     private var blendDeck: ExoPlayer? = null
@@ -690,6 +687,11 @@ class Playback : MediaLibraryService(), Player.Listener {
     private fun setupTransitions() {
         scope.launch {
             combine(settings.data, PowerSaver.battery) { prefs, battery -> prefs to battery }.collect { (it, battery) ->
+                val target = if (it[rmsEnabledKey] == true) rmsLevel(it) else null
+                if (rmsTarget != target) {
+                    rmsTarget = target
+                    gain()
+                }
                 Audio.saving = PowerSaver.active(it, battery)
                 if (Audio.saving) {
                     Audio.meter.value = 0f
@@ -1048,6 +1050,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             var first = true
             repo.playable.collect { list ->
                 songs = list
+                if (rmsTarget != null) gain()
                 val active = activeProfile
                 if (
                     wave &&

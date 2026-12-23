@@ -26,6 +26,11 @@ private val accents =
     listOf(0xffff3030, 0xffff8533, 0xffed4085, 0xff9061ee, 0xff357afb, 0xff009f91, 0xff53aa49).map {
         Color(it)
     }
+val rmsEnabledKey = booleanPreferencesKey("norm")
+val rmsLevelKey = intPreferencesKey("rmsLevel")
+const val DEFAULT_RMS = -18
+fun rmsLevel(config: Preferences) = (config[rmsLevelKey] ?: DEFAULT_RMS).coerceIn(-24, -6)
+
 val saverKey = booleanPreferencesKey("powerSaver")
 private val autoKey = booleanPreferencesKey("autoSettings")
 private val backupTimes = MutableStateFlow<List<Long>>(emptyList())
