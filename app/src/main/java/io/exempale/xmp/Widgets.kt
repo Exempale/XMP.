@@ -223,7 +223,7 @@ private fun renderRadioWidget(context: Context, manager: AppWidgetManager, type:
     manager.updateAppWidget(ids, view)
 }
 
-/** The launcher animates the clock itself. Only the progress bar is updated periodically. */
+/** Publish one playback snapshot so reapplying RemoteViews cannot advance paused time. */
 fun renderWidgets(
     context: Context,
     player: Player?,
@@ -300,7 +300,8 @@ fun renderWidgets(
             if (player != null && full) persist(context, state)
             return
         }
-        if (!full && !seek && (!state.playing || now - lastPositionUpdate < 10000)) return
+        if (!full && !seek && !state.playing) return
+        val snapshot = widgetProgress(position, state.duration)
         for ((type, layout, widgetIds) in widgets) {
             if (widgetIds.isEmpty()) continue
             val view = RemoteViews(context.packageName, layout)
@@ -311,13 +312,8 @@ fun renderWidgets(
             view.setViewVisibility(R.id.widget_radio_pill, if (state.radio) android.view.View.VISIBLE else android.view.View.GONE)
             view.setViewVisibility(R.id.widget_repeat, if (state.radio) android.view.View.GONE else android.view.View.VISIBLE)
             view.setViewVisibility(R.id.widget_broadcast, if (state.radio) android.view.View.VISIBLE else android.view.View.GONE)
-            val progress =
-                if (state.duration > 0)
-                    (position.toDouble() / state.duration * 1000).toInt().coerceIn(0, 1000)
-                else 0
-            view.setProgressBar(R.id.widget_progress, 1000, progress, false)
-            if (full || seek)
-                view.setChronometer(R.id.widget_time, now - position, null, state.playing)
+            view.setProgressBar(R.id.widget_progress, 1000, snapshot.progress, false)
+            view.setTextViewText(R.id.widget_time, clock(snapshot.elapsed))
             if (full) {
                 view.setTextViewText(R.id.widget_title, state.title)
                 // Красная точка «прямой эфир» — как на сайте станции.
@@ -391,7 +387,7 @@ fun renderWidgets(
         displayed = state
         previousWidgets = ids
         lastPositionUpdate = now
-        if (player != null) persist(context, state)
+        if (player != null && full) persist(context, state)
     } catch (e: Exception) {
         // An unavailable or incompatible launcher must not terminate audio playback.
         Log.e("XMP.Widget", "Unable to render widget", e)

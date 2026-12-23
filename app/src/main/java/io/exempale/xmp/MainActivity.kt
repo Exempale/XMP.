@@ -82,6 +82,7 @@ fun App(vm: Model) {
     val notice by vm.notice.collectAsStateWithLifecycle()
     val error by Audio.error.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val saving = settings[saverKey] == true
     val level by Audio.meter.collectAsStateWithLifecycle()
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var podcasts by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -165,9 +166,9 @@ fun App(vm: Model) {
         update()
         onDispose { p?.removeListener(listener) }
     }
-    LaunchedEffect(p, modal) {
+    LaunchedEffect(p, modal, saving) {
         while (p != null && modal == "player") {
-            delay(150)
+            delay(if (saving) 1000 else 150)
             tick++
         }
     }
@@ -288,7 +289,7 @@ fun App(vm: Model) {
                             }
                         m == "player" ->
                             if (p != null)
-                                PlayerScreen(vm, p!!, song, tick, level, ::like, ::toggle, { vm.selected.value = song }) {
+                                PlayerScreen(vm, p!!, song, tick, if (saving) null else level, ::like, ::toggle, { vm.selected.value = song }) {
                                     modal = ""
                                 }
                         else ->
@@ -296,7 +297,7 @@ fun App(vm: Model) {
                                 0 ->
                                     Home(
                                         playing,
-                                        settings[booleanPreferencesKey("visual")] != false,
+                                        !saving && settings[booleanPreferencesKey("visual")] != false,
                                         if (playing) level else 0f,
                                         online,
                                         status,
@@ -330,7 +331,7 @@ fun PlayerScreen(
     p: MediaController,
     s: Song?,
     tick: Int,
-    level: Float,
+    level: Float?,
     like: () -> Unit,
     toggle: () -> Unit,
     more: () -> Unit,
@@ -467,29 +468,31 @@ fun PlayerScreen(
                     p.repeatMode = (p.repeatMode + 1) % 3
                 }
             }
-            val bars =
-                remember(s?.track?.id) {
-                    mutableStateListOf<Float>().apply { repeat(45) { add(0f) } }
+            if (level != null) {
+                val bars =
+                    remember(s?.track?.id) {
+                        mutableStateListOf<Float>().apply { repeat(45) { add(0f) } }
+                    }
+                LaunchedEffect(tick) {
+                    if (p.isPlaying) {
+                        bars.removeAt(0)
+                        bars.add(level)
+                    }
                 }
-            LaunchedEffect(tick) {
-                if (p.isPlaying) {
-                    bars.removeAt(0)
-                    bars.add(level)
+                Canvas(Modifier.fillMaxWidth(.87f).height(68.dp)) {
+                    bars.forEachIndexed { i, v ->
+                        val x = i * size.width / 44
+                        val y = size.height / 2
+                        val h = 1.dp.toPx() + v * size.height * .32f
+                        drawLine(
+                            if (i >= 23) Ruby else Color.LightGray,
+                            Offset(x, y - h),
+                            Offset(x, y + h),
+                            1.dp.toPx(),
+                        )
+                    }
                 }
-            }
-            Canvas(Modifier.fillMaxWidth(.87f).height(68.dp)) {
-                bars.forEachIndexed { i, v ->
-                    val x = i * size.width / 44
-                    val y = size.height / 2
-                    val h = 1.dp.toPx() + v * size.height * .32f
-                    drawLine(
-                        if (i >= 23) Ruby else Color.LightGray,
-                        Offset(x, y - h),
-                        Offset(x, y + h),
-                        1.dp.toPx(),
-                    )
-                }
-            }
+            } else Spacer(Modifier.height(68.dp))
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 34.dp, top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),

@@ -196,6 +196,7 @@ internal const val YANDEX_WAVE = -3
 object Audio {
     var engine: Playback? = null
     val error = MutableStateFlow("")
+    @Volatile var saving = false
     val meter = MutableStateFlow(0f)
 }
 
@@ -454,6 +455,7 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     fun warmWave(profile: Profile) {
+        if (Audio.saving) return
         if (
             wave ||
                 startJob?.isActive == true ||
@@ -473,6 +475,7 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     private fun preloadAudio(items: List<MediaItem>) {
+        if (Audio.saving) return
         preloadJob?.cancel()
         preloadJob =
             scope.launch(Dispatchers.IO) {
@@ -687,7 +690,15 @@ class Playback : MediaLibraryService(), Player.Listener {
     private fun setupTransitions() {
         scope.launch {
             settings.data.collect {
-                blendSeconds =
+                Audio.saving = it[saverKey] == true
+                if (Audio.saving) {
+                    Audio.meter.value = 0f
+                    warm?.cancel()
+                    warm = null
+                    preloadJob?.cancel()
+                    if (blendDeck != null) stopBlend()
+                }
+                blendSeconds = if (Audio.saving) 0 else
                     it[androidx.datastore.preferences.core.intPreferencesKey("fadeSeconds")]
                         ?.coerceIn(0, 12) ?: 0
             }
@@ -707,7 +718,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                         left > fade + 4000
                 ) {
                     if (blendDeck != null) stopBlend()
-                    delay(if (blendSeconds == 0) 500 else 160)
+                    delay(if (blendSeconds == 0) 2500 else 160)
                     continue
                 }
                 val upcoming = player.getMediaItemAt(next)
@@ -1123,18 +1134,23 @@ class Playback : MediaLibraryService(), Player.Listener {
         scope.launch {
             var ticks = 0
             var idleTicks = 0
+            val power = getSystemService(android.os.PowerManager::class.java)
             while (isActive) {
-                delay(500)
-                if (!wave && ++idleTicks % 30 == 0) warmWave(warmProfile ?: Profile())
+                val saving = Audio.saving
+                delay(if (saving) 2000 else 500)
+                if (!saving && !wave && ++idleTicks % 30 == 0) warmWave(warmProfile ?: Profile())
                 if (
                     wave && player.playbackState == Player.STATE_ENDED && startJob?.isActive != true
                 )
                     refreshCandidates()
                 if (player.isPlaying) {
-                    if (ticks % 10 == 0) checkpoint()
+                    val interval = if (saving) 5 else 10
+                    if (ticks % interval == 0) checkpoint()
                     failures = 0
-                    if (player.currentMediaItem?.mediaId == LIVE_ID || ticks % 20 == 0) updateWidgets()
-                    if (++ticks % 10 == 0) {
+                    val live = player.currentMediaItem?.mediaId == LIVE_ID
+                    val widgetTick = if (saving) !live && ticks % 5 == 0 else live || ticks % 2 == 0
+                    if (widgetTick && power.isInteractive) updateWidgets()
+                    if (++ticks % interval == 0) {
                         save()
                         if (wave) refreshCandidates()
                     }

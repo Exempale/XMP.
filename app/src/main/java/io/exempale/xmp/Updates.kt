@@ -275,11 +275,13 @@ fun UpdatePrompt(vm: Model) {
     val status by vm.updater.state.collectAsStateWithLifecycle()
     var dismissedTag by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(owner) {
+    val config by vm.config.collectAsStateWithLifecycle()
+    val saving = config[saverKey] == true
+    LaunchedEffect(owner, saving) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 vm.updater.checkAutomatically()
-                delay(ACTIVE_CHECK_INTERVAL)
+                delay(if (saving) 900_000L else ACTIVE_CHECK_INTERVAL)
             }
         }
     }

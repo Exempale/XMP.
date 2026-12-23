@@ -15,7 +15,7 @@
 <ProgressBar android:id="@+id/widget_progress" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="4dp" android:layout_marginTop="5dp" android:progressDrawable="@drawable/widget_progress"/>
 <ImageView android:id="@+id/widget_equalizer" android:layout_width="match_parent" android:layout_height="14dp" android:layout_marginTop="5dp" android:scaleType="fitCenter" android:src="@drawable/widget_equal" android:visibility="gone"/>
 <LinearLayout android:id="@+id/widget_times" android:layout_width="match_parent" android:layout_height="wrap_content">
-<Chronometer android:id="@+id/widget_time" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:textSize="10sp" android:textColor="#AAAAAA" />
+<TextView android:id="@+id/widget_time" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:textSize="10sp" android:textColor="#AAAAAA" />
 <TextView android:id="@+id/widget_duration" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="10sp" android:textColor="#AAAAAA" android:text="0:00"/>
 </LinearLayout></LinearLayout></LinearLayout>
 <LinearLayout android:layout_width="match_parent" android:layout_height="46dp" android:gravity="center_vertical">

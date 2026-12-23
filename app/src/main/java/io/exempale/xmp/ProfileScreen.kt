@@ -289,6 +289,13 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
                 audioOpen = !audioOpen
             }
             if (audioOpen) {
+                ProfileSwitch("Энергосбережение", config[saverKey] == true) {
+                    vm.setting("powerSaver", it)
+                }
+                Text(
+                    "Отключает визуализацию, цвет из обложки, кроссфейд и предзагрузку. Анализ треков — на зарядке. Виджет и проверка обновлений работают реже.",
+                    color = Ink, fontSize = 12.sp,
+                )
                 ProfileSwitch("Визуализация", config[booleanPreferencesKey("visual")] ?: true) {
                     vm.setting("visual", it)
                 }

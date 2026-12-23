@@ -26,6 +26,7 @@ private val accents =
     listOf(0xffff3030, 0xffff8533, 0xffed4085, 0xff9061ee, 0xff357afb, 0xff009f91, 0xff53aa49).map {
         Color(it)
     }
+val saverKey = booleanPreferencesKey("powerSaver")
 private val autoKey = booleanPreferencesKey("autoSettings")
 private val backupTimes = MutableStateFlow<List<Long>>(emptyList())
 
@@ -33,7 +34,7 @@ private val backupTimes = MutableStateFlow<List<Long>>(emptyList())
 fun ThemeSync(vm: Model, art: String?) {
     val config by vm.config.collectAsStateWithLifecycle()
     val base = accents.getOrElse(config[intPreferencesKey("accent")] ?: 0) { accents.first() }
-    val dynamic = config[booleanPreferencesKey("dynamic")] == true
+    val dynamic = config[saverKey] != true && config[booleanPreferencesKey("dynamic")] == true
     val oled = config[booleanPreferencesKey("oled")] == true
     LaunchedEffect(oled) { oledState.value = oled }
     LaunchedEffect(art, dynamic, base) {

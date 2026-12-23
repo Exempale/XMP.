@@ -30,6 +30,7 @@ class Reactive(c: Context) : DefaultRenderersFactory(c) {
                     }
 
                     override fun handleBuffer(buffer: ByteBuffer) {
+                        if (Audio.saving) return
                         val time = android.os.SystemClock.elapsedRealtime()
                         if (!pcm || time - at < 32) return
                         at = time
@@ -66,6 +67,15 @@ class Analyze(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             val dao = (applicationContext as Xmp).repo.dao
             for (s in dao.songs().first().filter { it.path != null && it.revision != 3 }) {
                 ensureActive()
+                if (applicationContext.settings.data.first()[saverKey] == true &&
+                    !applicationContext.getSystemService(android.os.BatteryManager::class.java).isCharging) {
+                    WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                        "analysis-on-charge", ExistingWorkPolicy.KEEP,
+                        OneTimeWorkRequestBuilder<Analyze>()
+                            .setConstraints(Constraints.Builder().setRequiresCharging(true).build()).build()
+                    )
+                    return@withContext Result.success()
+                }
                 try {
                     val feat = decode(applicationContext,s.track.id, requireNotNull(s.path))
                     if (dao.find(s.track.id) != null) dao.feature(feat)
