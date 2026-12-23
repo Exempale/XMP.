@@ -258,7 +258,7 @@ interface Library {
             SyncState::class,
             PendingSyncAction::class,
         ],
-    version = 7,
+    version = 8,
     autoMigrations =
         [
             AutoMigration(from = 5, to = 6),
@@ -285,10 +285,48 @@ private val MIGRATION_6_7 =
         }
     }
 
+/**
+ * 7→8 обновляет хеш Room. При чистой установке 0.50 таблица Track также могла
+ * создаться без DEFAULT у source; в таком случае приводим её к актуальной схеме.
+ */
+private val MIGRATION_7_8 =
+    object : androidx.room.migration.Migration(7, 8) {
+        override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+            val hasSourceDefault = db.query("PRAGMA table_info(`Track`)").use { columns ->
+                val name = columns.getColumnIndexOrThrow("name")
+                val defaultValue = columns.getColumnIndexOrThrow("dflt_value")
+                var found = false
+                while (columns.moveToNext()) {
+                    if (columns.getString(name) == "source") {
+                        found = !columns.isNull(defaultValue)
+                        break
+                    }
+                }
+                found
+            }
+            if (hasSourceDefault) return
+
+            db.execSQL("""CREATE TABLE `Track_new` (
+                `id` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL,
+                `album` TEXT NOT NULL, `ms` INTEGER NOT NULL, `art` TEXT, `remote` TEXT,
+                `source` TEXT NOT NULL DEFAULT 'ya', `liked` INTEGER NOT NULL,
+                `banned` INTEGER NOT NULL, `genre` TEXT, `year` INTEGER, `addedAt` INTEGER,
+                `mood` INTEGER, `language` TEXT, `vocals` TEXT, `popularity` INTEGER,
+                PRIMARY KEY(`id`))""")
+            val fields = "rowid, id, title, artist, album, ms, art, remote, source, " +
+                "liked, banned, genre, year, addedAt, mood, language, vocals, popularity"
+            db.execSQL("INSERT INTO Track_new ($fields) SELECT $fields FROM Track")
+            db.execSQL("DROP TABLE `Track`")
+            db.execSQL("ALTER TABLE `Track_new` RENAME TO `Track`")
+            db.execSQL("CREATE UNIQUE INDEX `index_Track_remote_source` ON `Track` (`remote`, `source`)")
+            // Триггер first_added заново создаётся в onOpen после миграции.
+        }
+    }
+
 @Singleton
 class Repository @Inject constructor(@ApplicationContext val context: Context) {
     val db = Room.databaseBuilder(context, MusicDb::class.java, "xmp.db")
-        .addMigrations(MIGRATION_6_7)
+        .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
         .addCallback(object : RoomDatabase.Callback() {
             override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("""INSERT OR IGNORE INTO UserPreference(`key`,value)

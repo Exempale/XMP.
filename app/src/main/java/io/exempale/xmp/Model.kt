@@ -108,7 +108,9 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     // ——— Подключение музыкальных сервисов ———
 
-    private fun privatePrefs() = c.getSharedPreferences("private", 0)
+    // repo — свойство конструктора и уже готово; поле c инициализируется ниже по классу,
+    // поэтому здесь нельзя его использовать (NPE при создании ViewModel).
+    private fun privatePrefs() = repo.context.getSharedPreferences("private", 0)
 
     val services = MutableStateFlow(emptySet<String>())
     val spotifyPremium = MutableStateFlow<Boolean?>(null)
