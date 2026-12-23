@@ -27,6 +27,14 @@ class SpotifyContracts {
     }
 
     @Test
+    fun savedTracksAndPlaylistSkipNullEntriesAndKeepBothFormats() = runBlocking {
+        val page = """{"next":null,"items":[null,{"item":{"id":"a","name":"First"}},{"track":{"id":"b","name":"Second"}}]}"""
+        val client = api(page, page)
+        assertEquals(listOf("a", "b"), client.entries("me").keys.toList())
+        assertEquals(listOf("a", "b"), client.playlist("me", "abc").map { it.id })
+    }
+
+    @Test
     fun catalogUsesEndpointAndCompleteSavedTrackPagination() = runBlocking {
         val client = api(
             """{"id":"account"}""",

@@ -75,26 +75,24 @@ fun clock(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 fun App(vm: Model) {
     val all by vm.songs.collectAsStateWithLifecycle()
     val p by vm.controller.collectAsStateWithLifecycle()
+    LaunchedEffect(p) {
+        Audio.webPlayback.collect { videoId ->
+            if (p?.currentMediaItem?.mediaId == "yt-$videoId") vm.youtubePage.value = videoId
+        }
+    }
     val youtubePage by vm.youtubePage.collectAsStateWithLifecycle()
-    youtubePage?.let { videoId ->
-        AlertDialog(
-            onDismissRequest = { vm.youtubePage.value = null },
-            title = { Text("Прямой поток недоступен") },
-            text = { Text("Открыть трек в веб-плеере YouTube Music внутри XMP? Для воспроизведения может потребоваться вход. Файл не будет сохранён.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.youtubePage.value = null
-                    p?.pause()
-                    vm.c.startActivity(android.content.Intent(vm.c, ServiceAuthActivity::class.java)
-                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        .putExtra("service", Sources.YOUTUBE)
-                        .putExtra("watchId", videoId))
-                }) { Text("Открыть плеер") }
-            },
-            dismissButton = {
-                TextButton(onClick = { vm.youtubePage.value = null }) { Text("Отмена") }
-            },
-        )
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(youtubePage) {
+        val videoId = youtubePage ?: return@LaunchedEffect
+        vm.youtubePage.value = null
+        if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) {
+            vm.notice.value = "Некорректная ссылка YouTube Music"
+            return@LaunchedEffect
+        }
+        p?.pause()
+        context.startActivity(android.content.Intent(context, ServiceAuthActivity::class.java)
+            .putExtra("service", Sources.YOUTUBE)
+            .putExtra("watchId", videoId))
     }
     val online by vm.connected.collectAsStateWithLifecycle()
     val status by vm.sync.collectAsStateWithLifecycle()

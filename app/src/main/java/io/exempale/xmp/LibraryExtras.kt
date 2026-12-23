@@ -134,6 +134,18 @@ fun ArtistOverlay(vm: Model, initial: Performer, library: List<Song>) {
     }
 }
 
+internal fun FollowedArtist.performer(): Performer {
+    if (id.startsWith("local:")) return Performer(null, name, photo)
+    val source = when {
+        ':' in id -> id.substringBefore(':')
+        id.startsWith("UC") && id.length == 24 -> "yt"
+        id.length == 22 && id.all { it.isLetterOrDigit() } -> "sp"
+        photo?.contains(".sndcdn.com/") == true -> "sc"
+        else -> "ya"
+    }
+    return Performer(id.substringAfter(':'), name, photo, source)
+}
+
 @Composable
 fun FollowedArtists(vm: Model, search: () -> Unit, query: String = "") {
     val followed by vm.followed.collectAsStateWithLifecycle()
@@ -154,7 +166,7 @@ fun FollowedArtists(vm: Model, search: () -> Unit, query: String = "") {
             }
         items(visible, key = { it.id }) { row ->
             val artist =
-                Performer(row.id.takeUnless { it.startsWith("local:") }, row.name, row.photo)
+                row.performer()
             ArtistRow(artist) { vm.artistView.value = artist }
         }
     }

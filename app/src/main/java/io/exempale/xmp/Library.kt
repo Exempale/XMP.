@@ -37,6 +37,9 @@ data class Track(
     val popularity: Int? = null,
 )
 
+internal fun Track.withFavorite(value: Boolean, now: Long = System.currentTimeMillis()) =
+    copy(liked = value, addedAt = if (value && !liked) now else addedAt)
+
 @Entity data class Artist(@PrimaryKey val name: String)
 
 @Entity data class Album(@PrimaryKey val name: String, val artist: String)
@@ -159,6 +162,8 @@ interface Library {
     @Query("SELECT * FROM FollowedArtist ORDER BY name COLLATE NOCASE")
     fun followed(): Flow<List<FollowedArtist>>
     @Upsert suspend fun follow(artist: FollowedArtist)
+    @Query("UPDATE FollowedArtist SET name=:name WHERE id=:id AND name=id")
+    suspend fun renameFollowedArtist(id: String, name: String)
     @Query("DELETE FROM FollowedArtist WHERE id=:id") suspend fun unfollow(id:String)
 
     @Query("SELECT * FROM PlaylistTrack ORDER BY COALESCE(position,rowid),rowid") fun links(): Flow<List<PlaylistTrack>>
@@ -355,7 +360,7 @@ class Repository @Inject constructor(@ApplicationContext val context: Context) {
     suspend fun like(t: Track) {
         val changed = db.withTransaction {
             val current = dao.find(t.id) ?: return@withTransaction null
-            val next = current.copy(liked = !current.liked, banned = false)
+            val next = current.withFavorite(!current.liked).copy(banned = false)
             dao.put(next)
             current.remote?.let { dao.queue(PendingSyncAction(syncKey(current.source, it), next.liked)) }
             next

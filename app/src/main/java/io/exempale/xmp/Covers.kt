@@ -35,9 +35,16 @@ suspend fun Repository.scheduleArt() {
     )
 }
 
-internal fun coverFileName(track: Track, legacy: Boolean = false): String {
+internal fun Track.needsYoutubeCoverUpdate(dir: File): Boolean {
+    if (source != "yt" || art == null) return false
+    val key = java.util.UUID.nameUUIDFromBytes(id.toByteArray()).toString()
+    return art.startsWith("https://") || File(art) == File(dir, "$key.jpg") ||
+        File(art) == File(dir, "$key-hd.jpg")
+}
+
+internal fun coverFileName(track: Track): String {
     val key = java.util.UUID.nameUUIDFromBytes(track.id.toByteArray()).toString()
-    return if (!legacy && track.source == io.exempale.provider.Sources.YOUTUBE) "$key-hd.jpg" else "$key.jpg"
+    return if (track.source == io.exempale.provider.Sources.YOUTUBE) "$key-1080.jpg" else "$key.jpg"
 }
 
 class Covers(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {

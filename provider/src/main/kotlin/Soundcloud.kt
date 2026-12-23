@@ -185,7 +185,7 @@ class Soundcloud internal constructor(
             val url = tr.str("url") ?: return@mapNotNull null
             val preset = tr.str("preset") ?: return@mapNotNull null
             val protocol = tr.obj("format")?.str("protocol") ?: return@mapNotNull null
-            if (protocol != "progressive") return@mapNotNull null
+            if (tr.bool("snipped") == true || protocol != "progressive") return@mapNotNull null
             val kbps = presetKbps(preset)
             if (kbps == 0) return@mapNotNull null
             AudioVariant(presetCodec(preset), kbps, url, false, SOURCE)
@@ -202,16 +202,22 @@ class Soundcloud internal constructor(
     override suspend fun files(id: String, quality: String, codecs: List<String>): List<String> {
         require(id.matches(Regex("[0-9]+")))
         val variants = downloadInfo(id).sortedByDescending { it.kbps }
-        val wantLossless = quality == "lossless"
         val cap = when (quality) {
             "lossless" -> Int.MAX_VALUE
             "hq" -> 320
             else -> 192
         }
-        val picked = pickVariants(variants.filter { it.codec in codecs }, if (wantLossless) null else cap)
+        val matching = variants.filter { it.codec in codecs && !it.preview }
+        val picked = matching.filter { it.kbps <= cap }.ifEmpty { matching.sortedBy { it.kbps } }
         val out = mutableListOf<String>()
         for (v in picked) {
-            runCatching { out += resolveMedia(v.url) }.onFailure { if (transient(it)) throw it }
+            try {
+                out += resolveMedia(v.url)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (out.isEmpty() && v == picked.last()) throw e
+            }
         }
         return out
     }
@@ -253,18 +259,23 @@ class Soundcloud internal constructor(
     override suspend fun playlist(uid: String, kind: String): List<Remote> {
         require(kind.matches(Regex("[0-9]+")))
         val p = get("/playlists/$kind")
-        return p.array("tracks").mapNotNull(::parseTrack)
+        val tracks = p.array("tracks").filterIsInstance<JsonObject>()
+        val complete = tracks.mapNotNull(::parseTrack).associateBy { it.id }
+        val ids = tracks.mapNotNull { it.long("id")?.toString() }
+        val missing = ids.distinct().filterNot { it in complete }
+        val byId = complete + details(missing).associateBy { it.id }
+        return ids.mapNotNull { byId[it] }
     }
 
     override suspend fun search(text: String, page: Int): Results {
         val offset = (page * 50).toString()
         val tracks = get("/search/tracks", mapOf("q" to text, "limit" to "50", "offset" to offset))
-        val users = get("/search/users", mapOf("q" to text, "limit" to "20", "offset" to offset))
+        val users = get("/search/users", mapOf("q" to text, "limit" to "20", "offset" to (page * 20).toString()))
         val albums = try {
-            get("/search/albums", mapOf("q" to text, "limit" to "20", "offset" to offset))
+            get("/search/albums", mapOf("q" to text, "limit" to "20", "offset" to (page * 20).toString()))
         } catch (e: ProviderException) {
             if (e.statusCode !in setOf(400, 403, 404)) throw e
-            get("/search/playlists", mapOf("q" to text, "limit" to "20", "offset" to offset))
+            get("/search/playlists", mapOf("q" to text, "limit" to "20", "offset" to (page * 20).toString()))
         }
         val rows = (if (albums is JsonArray) albums else albums.array("collection"))
             .filter { it.str("kind") == "playlist" }
@@ -295,10 +306,12 @@ class Soundcloud internal constructor(
         return rows.mapNotNull(::parseTrack)
     }
 
-    override suspend fun album(id: String): List<Remote> {
+    override suspend fun album(id: String) = playlist("", id)
+
+    override suspend fun artistCatalog(id: String): List<Remote> {
         require(id.matches(Regex("[0-9]+")))
-        val p = get("/playlists/$id")
-        return p.array("tracks").mapNotNull(::parseTrack)
+        return pages("/users/$id/tracks", mapOf("limit" to "50", "linked_partitioning" to "1"))
+            .mapNotNull(::parseTrack).distinctBy { it.id }
     }
 
     override suspend fun chart(): List<Remote> {

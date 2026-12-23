@@ -118,7 +118,7 @@ fun Art(t: Track?, modifier: Modifier) {
         val model = coverModel(t?.art)
         if (model != null)
             AsyncImage(
-                if (model is String) artworkRequest(androidx.compose.ui.platform.LocalContext.current, model) else model,
+                if (model is String) io.exempale.provider.youtubeCoverUrl(model) else model,
                 t?.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop
             )
         else

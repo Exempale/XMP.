@@ -109,7 +109,10 @@ fun ArtistScreen(
             loading = false
         }
     }
-    val artist = page?.artist?.let { it.copy(photo = it.photo ?: requested.photo) } ?: requested
+    val artist = page?.artist?.let {
+        it.copy(name = it.name.takeUnless { name -> name.isBlank() || name == it.id } ?: requested.name,
+            photo = it.photo ?: requested.photo)
+    } ?: requested
     val tracks =
         remember(page, library) {
             val saved = library.filter { it.track.remote != null }.associateBy { it.track.source to it.track.remote }
@@ -140,8 +143,13 @@ fun ArtistScreen(
     val similar = page?.similar.orEmpty()
     val followed by vm.followed.collectAsStateWithLifecycle()
     val localKey = "local:"+artist.name.trim().lowercase()
-    val artistKey = artist.id ?: localKey
-    val subscribed = followed.any { it.id == artistKey || it.id == localKey }
+    val artistKey = artist.id?.let { "${artist.source}:$it" } ?: localKey
+    val legacyKey = followed.firstOrNull { it.id == artist.id && it.performer().source == artist.source }?.id
+    LaunchedEffect(legacyKey, artist.name) {
+        if (legacyKey != null && artist.name.isNotBlank() && artist.name != legacyKey)
+            vm.dao.renameFollowedArtist(legacyKey, artist.name)
+    }
+    val subscribed = followed.any { it.id == artistKey || it.id == localKey || it.id == legacyKey }
     LazyColumn(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -172,6 +180,7 @@ fun ArtistScreen(
                         vm.task {
                             if (subscribed) {
                                 vm.dao.unfollow(artistKey)
+                                legacyKey?.let { vm.dao.unfollow(it) }
                                 if (artistKey != localKey) vm.dao.unfollow(localKey)
                             }
                             else vm.dao.follow(FollowedArtist(artistKey,artist.name,artist.photo))
@@ -209,14 +218,14 @@ fun ArtistScreen(
         if (tracks.isNotEmpty() || artist.id != null && !loading) {
             item {
                 Section(
-                    if (page?.tracks.isNullOrEmpty()) "В медиатеке" else "Популярные треки",
+                    if (tracks.isEmpty()) "Треки" else if (page?.tracks.isNullOrEmpty()) "В медиатеке" else "Популярные треки",
                     "Все треки",
                 ) { allTracks = true }
             }
             itemsIndexed(tracks.take(5)) { index, song ->
                 ArtistTrackRow(song, { vm.toggleSong(song) }, { more(song) }) {
                     if (song.path != null || song.track.remote != null)
-                        vm.playPlaylist(tracks.take(5), index, source = "Артист", ordered = true)
+                        vm.playPlaylist(tracks, index, source = "Артист", ordered = true)
                     else more(song)
                 }
             }
@@ -280,18 +289,26 @@ private fun ArtistTracksScreen(
     back: () -> Unit,
 ) {
     var remote by remember(artist) { mutableStateOf<List<Remote>?>(null) }
+    var loading by remember(artist) { mutableStateOf(true) }
     var retry by remember(artist) { mutableIntStateOf(0) }
     var error by remember(artist) { mutableStateOf<String?>(null) }
     LaunchedEffect(artist, retry) {
         error = null
+        loading = true
         try {
-            remote = artist.id?.let {
-                vm.repo.searchProvider(artist.source.ifBlank { Sources.YANDEX }).artistCatalog(it)
+            remote = artist.id?.let { id ->
+                val api = vm.repo.searchProvider(artist.source.ifBlank { Sources.YANDEX })
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (api is io.exempale.provider.YouTubeMusic) api.loadArtistCatalog(id) { remote = it }
+                    else api.artistCatalog(id)
+                }
             }.orEmpty()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             error = io.exempale.provider.failure(e)
+        } finally {
+            loading = false
         }
     }
     val songs = remember(remote, preview, library) {
@@ -309,12 +326,12 @@ private fun ArtistTracksScreen(
                 Text(artist.name, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (remote == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Red)
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Red)
         error?.let {
             Text("Не удалось загрузить каталог. $it", color = Ink)
             TextButton({ retry++ }) { Text("Повторить", color = Red) }
         }
-        if (remote != null && songs.isEmpty()) Text("У артиста пока нет доступных треков", color = Ink)
+        if (!loading && remote != null && songs.isEmpty()) Text("У артиста пока нет доступных треков", color = Ink)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
             itemsIndexed(songs, key = { _, song -> song.track.id }) { index, song ->
                 ArtistTrackRow(song, { vm.toggleSong(song) }, { more(song) }) {

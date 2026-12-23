@@ -89,6 +89,7 @@ class ServiceAuthActivity : ComponentActivity() {
                     WebView(context).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        if (watchId != null) settings.mediaPlaybackRequiresUserGesture = false
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         webViewClient =
                             object : WebViewClient() {

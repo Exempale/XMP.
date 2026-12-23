@@ -21,6 +21,9 @@ import javax.inject.Inject
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
+// MediaController may strip local tags. Keep short-lived fallback URLs inside the app process.
+private val youtubeAlternates by lazy { android.util.LruCache<String, List<String>>(64) }
+
 private const val DURATION_KEY = "xmp.durationMs"
 
 fun Player.displayDuration(fallback: Long = 0L): Long = if(currentMediaItem?.mediaId==LIVE_ID) 0L else
@@ -73,7 +76,10 @@ fun Song.item() =
  * загрузок (настройка «Качество загрузки»), у остальных сервисов свой выбор кодеков. Не скачанные
  * и не лайкнутые треки волна играет этими ссылками.
  */
-suspend fun Repository.streamUrl(remoteId: String, source: String = "ya"): String? {
+suspend fun Repository.streamUrl(remoteId: String, source: String = "ya"): String? =
+    streamUrls(remoteId, source).firstOrNull()
+
+private suspend fun Repository.streamUrls(remoteId: String, source: String): List<String> {
     val cap =
         context.settings.data
             .first()[androidx.datastore.preferences.core.intPreferencesKey("dlq")]
@@ -102,7 +108,8 @@ suspend fun Repository.streamUrl(remoteId: String, source: String = "ya"): Strin
         val api = searchProvider(source)
         for ((quality, codecs) in tiers) {
             try {
-                api.files(remoteId, quality, codecs).firstOrNull()?.let { return it }
+                val urls = api.files(remoteId, quality, codecs).distinct()
+                if (urls.isNotEmpty()) return urls
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -112,9 +119,9 @@ suspend fun Repository.streamUrl(remoteId: String, source: String = "ya"): Strin
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        return null
+        return emptyList()
     }
-    return null
+    return emptyList()
 }
 
 /** Элемент очереди для стрима трека сервиса: mediaId вида <код источника>-<id трека>. */
@@ -122,7 +129,9 @@ suspend fun streamItem(
     repo: Repository,
     r: io.exempale.provider.Remote,
 ): androidx.media3.common.MediaItem? {
-    val url = repo.streamUrl(r.id, r.source) ?: return null
+    val urls = repo.streamUrls(r.id, r.source)
+    val url = urls.firstOrNull() ?: return null
+    if (r.source == "yt" && urls.size > 1) youtubeAlternates.put(url, urls.drop(1))
     val meta =
         MediaMetadata.Builder()
             .setExtras(
@@ -140,7 +149,9 @@ suspend fun streamItem(
     return MediaItem.Builder()
         .setMediaId(requireNotNull(trackKey(r.source, r.id)))
         .setUri(url)
-        .apply { if (r.source == "sp") setMimeType(MimeTypes.AUDIO_OGG) }
+        .apply {
+            if (r.source == "sp") setMimeType(MimeTypes.AUDIO_OGG)
+        }
         .setMediaMetadata(meta)
         .build()
 }
@@ -186,7 +197,7 @@ fun knownWaveIds(
             .mapNotNull { trackKey(it.source, it.id) }
 
 fun artworkRequest(context: android.content.Context, url: String) =
-    coil.request.ImageRequest.Builder(context).data(io.exempale.provider.youtubeCoverUrl(url)).size(400).crossfade(false).build()
+    coil.request.ImageRequest.Builder(context).data(io.exempale.provider.youtubeCoverUrl(url)).size(1080).crossfade(false).build()
 
 suspend fun streamItems(
     repo: Repository,
@@ -222,6 +233,7 @@ internal const val YANDEX_WAVE = -3
 object Audio {
     var engine: Playback? = null
     val error = MutableStateFlow("")
+    val webPlayback = MutableSharedFlow<String>(extraBufferCapacity = 1)
     @Volatile var saving = false
     val meter = MutableStateFlow(0f)
 }
@@ -1671,6 +1683,25 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     override fun onPlayerError(error: PlaybackException) {
+        val failed = player.currentMediaItem
+        val urls = failed?.localConfiguration?.uri?.let { youtubeAlternates.remove(it.toString()) }
+        if (failed != null && !urls.isNullOrEmpty() && player.currentPosition < 1000L) {
+            if (urls.size > 1) youtubeAlternates.put(urls.first(), urls.drop(1))
+            val index = player.currentMediaItemIndex
+            val replacement = failed.buildUpon().setUri(urls.first()).build()
+            scope.launch {
+                yield()
+                if (player.currentMediaItem != failed || player.currentMediaItemIndex != index) return@launch
+                player.replaceMediaItem(index, replacement)
+                player.prepare()
+            }
+            return
+        }
+        val remote = failed?.mediaId?.let(::parseTrackKey)
+        if (!wave && remote?.first == "yt" && player.currentPosition < 1000L &&
+            failed.localConfiguration?.uri?.scheme == "https" && !player.hasNextMediaItem() &&
+            Audio.webPlayback.subscriptionCount.value > 0 && Audio.webPlayback.tryEmit(remote.second)
+        ) return
         Audio.error.value =
             if (player.currentMediaItem?.localConfiguration?.uri?.scheme == SPOTIFY_AUDIO_SCHEME)
                 "Spotify · " + (error.cause?.message ?: "Не удалось открыть поток Premium")
@@ -1685,6 +1716,7 @@ class Playback : MediaLibraryService(), Player.Listener {
         if (++failures < 4 && player.hasNextMediaItem())
             scope.launch {
                 yield()
+                if (player.currentMediaItem != failed || !player.hasNextMediaItem()) return@launch
                 player.seekToNextMediaItem()
                 player.prepare()
                 player.play()

@@ -376,7 +376,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         artistLookup = task {
             val remote = track.remote
             val credit = if (id == null && remote != null) {
-                try { repo.provider(track.source).details(listOf(remote)).firstOrNull()?.performers
+                try { repo.searchProvider(track.source).details(listOf(remote)).firstOrNull()?.performers
                     ?.firstOrNull { it.name.equals(name, true) } }
                 catch (e: Exception) { currentCoroutineContext().ensureActive(); null }
             } else null

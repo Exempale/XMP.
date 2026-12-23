@@ -104,9 +104,9 @@ class YouTubeContracts {
 
     @Test
     fun youtubePromotesSmallCoversAndPreservesAspectRatio() {
-        assertEquals("https://lh3.googleusercontent.com/art=w544-h306-p",
+        assertEquals("https://lh3.googleusercontent.com/art=w1080-h607-p",
             youtubeCoverUrl("https://lh3.googleusercontent.com/art=w160-h90-p"))
-        val large = "https://lh3.googleusercontent.com/art=w600-h600-p"
+        val large = "https://lh3.googleusercontent.com/art=w1200-h1200-p"
         assertEquals(large, youtubeCoverUrl(large))
         val foreign = "https://example.org/art=w60-h60-p"
         assertEquals(foreign, youtubeCoverUrl(foreign))
@@ -130,6 +130,27 @@ class YouTubeContracts {
                 .code(200).message("OK").body(json.toResponseBody()).build()
         }.build()
         assertEquals(listOf("abc123xyz00", "next1234567"), YouTubeMusic("", client).artistCatalog("UCartist").map { it.id })
+    }
+
+    @Test
+    fun immersiveHeaderAndSeparateAlbumColumn() = runBlocking {
+        val body = """{"header":{"musicImmersiveHeaderRenderer":{"title":{"runs":[{"text":"METAN"}]}}},
+          "musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{
+          "playlistItemData":{"videoId":"abc123xyz00"},"flexColumns":[
+          {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Шнурки"}]}}},
+          {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"METAN","navigationEndpoint":{"browseEndpoint":{"browseId":"UCmetan"}}}]}}},
+          {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"56M plays"}]}}},
+          {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Release","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_release"}}}]}}}
+          ]}}]}}"""
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        val page = YouTubeMusic("", http).artist("UCmetan")
+        assertEquals("METAN", page.artist.name)
+        assertEquals("Шнурки", page.tracks.single().title)
+        assertEquals("Release", page.tracks.single().album)
+        assertEquals("UCmetan", page.tracks.single().performers.single().id)
     }
 
     private val response = """

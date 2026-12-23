@@ -34,8 +34,8 @@ fun youtubeCoverUrl(raw: String): String {
     val width = size.groupValues[1].toIntOrNull() ?: return raw
     val height = size.groupValues[2].toIntOrNull() ?: return raw
     val longest = maxOf(width, height)
-    if (minOf(width, height) < 1 || longest >= 544) return raw
-    val resized = "=w${width * 544 / longest}-h${height * 544 / longest}"
+    if (minOf(width, height) < 1 || longest >= 1080) return raw
+    val resized = "=w${width * 1080 / longest}-h${height * 1080 / longest}"
     return url.newBuilder().encodedPath(path.replaceRange(size.range, resized)).build().toString()
 }
 
@@ -295,12 +295,22 @@ class YouTubeMusic internal constructor(
             ?.obj("musicResponsiveListItemFixedColumnRenderer")?.obj("text")?.let { runs(it) }
             ?: parts.lastOrNull { ':' in it && clockMs(it) > 0L }
             ?: item.str("lengthText")
-        val albumId = browseIds(columns.getOrNull(1) ?: item).firstOrNull { it.startsWith("MPREb_") }
-        val artistEntry = objects(columns.getOrNull(1) ?: item, "browseEndpoint")
-            .firstOrNull { it.str("browseId")?.startsWith("UC") == true }
+        val credits = columns.drop(1).flatMap { column ->
+            column.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text")?.array("runs").orEmpty()
+        }.mapNotNull { run ->
+            val id = run.obj("navigationEndpoint")?.obj("browseEndpoint")?.str("browseId") ?: return@mapNotNull null
+            val label = run.str("text")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            id to label
+        }
+        val release = credits.firstOrNull { it.first.startsWith("MPREb_") }
+        val performers = credits.filter { it.first.startsWith("UC") }.distinctBy { it.first }
+            .map { (id, name) -> Performer(id, name, null, SOURCE) }
         val year = parts.firstOrNull { p -> p.toIntOrNull() != null && p.length == 4 }?.toIntOrNull()
-        val artistName = parts.firstOrNull { it !in listOf("Song", "Video", "Песня", "Трек", "Видео") && (':' !in it || clockMs(it) == 0L) }.orEmpty()
-        val album = if (albumId != null) parts.dropWhile { it != artistName }.getOrNull(1) else null
+        val artistName = performers.joinToString { it.name }.ifBlank {
+            parts.firstOrNull { it !in listOf("Song", "Video", "Песня", "Трек", "Видео") &&
+                (':' !in it || clockMs(it) == 0L) && !it.endsWith(" plays") }.orEmpty()
+        }
+        val album = release?.second
         return Remote(
             videoId,
             title,
@@ -310,12 +320,8 @@ class YouTubeMusic internal constructor(
             clockMs(length),
             null,
             year,
-            albumId,
-            listOfNotNull(
-                artistEntry?.let {
-                    Performer(it.str("browseId"), artistName, null, SOURCE)
-                }
-            ),
+            release?.first,
+            performers,
             SOURCE,
         )
     }
@@ -578,22 +584,29 @@ class YouTubeMusic internal constructor(
         return Results(songs.distinctBy { it.id }.take(50), artists.distinctBy { it.id }.take(20), albums.distinctBy { it.id }.take(20))
     }
 
+    private fun artistHeader(data: JsonElement) = listOf(
+        "musicImmersiveHeaderRenderer", "musicImmersiveBaseHeaderRenderer",
+        "musicVisualHeaderRenderer", "musicDetailHeaderRenderer", "musicResponsiveHeaderRenderer",
+    ).firstNotNullOfOrNull { key -> firstObject(data, "header", key) }
+
+    private fun artistName(data: JsonElement): String {
+        val title = runsFirst(artistHeader(data)?.obj("title"))
+        return title.ifBlank { firstObject(data, "microformat", "microformatDataRenderer")?.str("title").orEmpty() }
+    }
+
     override suspend fun artist(id: String): ArtistPage {
         require(id.startsWith("UC") || id.matches(Regex("[A-Za-z0-9_-]{6,40}")))
         val data = browse(id)
-        val header =
-            firstObject(data, "header", "musicImmersiveBaseHeaderRenderer")
-                ?: firstObject(data, "header", "musicDetailHeaderRenderer")
-        val name =
-            header?.let { runsFirst(it.obj("title")) }.orEmpty()
+        val header = artistHeader(data)
+        val name = artistName(data)
         val photo = header?.let { thumb(it) }
         val tracks = mutableListOf<Remote>()
         val albums = mutableListOf<Album>()
         val similar = mutableListOf<Performer>()
         for (shelf in objects(data, "musicShelfRenderer")) {
             val rows = shelf.array("contents").mapNotNull { it as? JsonObject }
-            if (name.isNotBlank() && tracks.isEmpty())
-                tracks += rows.mapNotNull { parseItem(it.obj("musicResponsiveListItemRenderer") ?: it) }.map { it.copy(artist = name) }
+            if (tracks.isEmpty())
+                tracks += rows.mapNotNull { parseItem(it.obj("musicResponsiveListItemRenderer") ?: it) }.map { it.copy(artist = it.artist.ifBlank { name }) }
         }
         for (carousel in objects(data, "musicCarouselShelfRenderer")) {
             val title = shelfTitle(carousel)
@@ -609,18 +622,33 @@ class YouTubeMusic internal constructor(
             objects(data, "musicTwoRowItemRenderer").mapNotNull { parseCard(it) }
                 .forEach { if (it is Card.AsAlbum) albums += Album(it.id, it.title, name, it.cover, SOURCE) }
         }
-        return ArtistPage(Performer(id, name.ifBlank { id }, photo, SOURCE), tracks, albums.distinctBy { it.id }, similar)
+        return ArtistPage(Performer(id, name, photo, SOURCE), tracks, albums.distinctBy { it.id }, similar)
     }
 
-    override suspend fun artistCatalog(id: String): List<Remote> {
+    private suspend fun <T> optionalRelease(load: suspend () -> T): T? = try {
+        load()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: ProviderException) {
+        if (e.statusCode == 429 || e.statusCode == 401) throw e
+        null
+    } catch (_: java.io.IOException) {
+        null
+    }
+
+    override suspend fun artistCatalog(id: String): List<Remote> =
+        loadArtistCatalog(id) {}
+
+    suspend fun loadArtistCatalog(id: String, onSongs: (List<Remote>) -> Unit): List<Remote> {
         val page = browse(id)
         val songShelves = objects(page, "musicShelfRenderer").filter { listItems(it).isNotEmpty() }
         val songs = songShelves.flatMap { shelf ->
             val endpoint = shelf.obj("bottomEndpoint")?.obj("browseEndpoint")
             val browseId = endpoint?.str("browseId")
-            if (browseId != null) collectionRows(browseId, endpoint.str("params"))
-            else listItems(shelf).mapNotNull(::parseItem)
+            val expanded = browseId?.let { optionalRelease { collectionRows(it, endpoint.str("params")) } }
+            expanded ?: listItems(shelf).mapNotNull(::parseItem)
         }
+        if (songs.isNotEmpty()) onSongs(songs.distinctBy { it.id })
         // Some artist pages only list a selection of songs alongside their releases.
         val releases = objects(page, "musicCarouselShelfRenderer")
             .filter { carousel ->
@@ -630,16 +658,14 @@ class YouTubeMusic internal constructor(
             .flatMap { carousel ->
                 val more = carouselHeader(carousel)?.obj("moreContentButton")?.obj("buttonRenderer")
                     ?.obj("navigationEndpoint")?.obj("browseEndpoint")
-                val extra = more?.str("browseId")?.let { browse(it, more.str("params")) }
+                val extra = more?.str("browseId")?.let { optionalRelease { browse(it, more.str("params")) } }
                 objects(carousel, "musicTwoRowItemRenderer") +
                     extra?.let { objects(it, "musicTwoRowItemRenderer") }.orEmpty()
             }
             .mapNotNull(::parseCard).filterIsInstance<Card.AsAlbum>().distinctBy { it.id }
-        val header = objects(page, "musicImmersiveBaseHeaderRenderer").firstOrNull()
-            ?: objects(page, "musicDetailHeaderRenderer").firstOrNull()
-        val name = header?.let { runsFirst(it.obj("title")) }.orEmpty()
+        val name = artistName(page)
         val releasedTracks = releases.chunked(4).flatMap { batch ->
-            coroutineScope { batch.map { release -> async { album(release.id) } }.awaitAll() }.flatten()
+            coroutineScope { batch.map { release -> async { optionalRelease { album(release.id) }.orEmpty() } }.awaitAll() }.flatten()
         }.filter { row ->
             row.performers.any { it.id == id } || (name.isNotBlank() && row.artist.equals(name, ignoreCase = true))
         }
@@ -656,11 +682,14 @@ class YouTubeMusic internal constructor(
         val browseId = if (id.startsWith("MPREb_") || id.startsWith("VL") || id.startsWith("OLAK")) id else "MPREb_$id"
         val data = browse(browseId)
         val header = firstObject(data, "header", "musicDetailHeaderRenderer")
+            ?: objects(data, "musicResponsiveHeaderRenderer").firstOrNull()
         val title = header?.let { runsFirst(it.obj("title")) }.orEmpty()
         val cover = header?.let { thumb(it) }
         val subtitle = header?.let { runs(it.obj("subtitle")) }.orEmpty()
         val parts = subtitle.split(" • ").map { it.trim() }
-        val artistName = parts.firstOrNull().orEmpty()
+        val artistName = header?.obj("straplineTextOne")?.let(::runs).orEmpty().ifBlank {
+            parts.firstOrNull { it !in listOf("Album", "Single", "EP") && it.toIntOrNull() == null }.orEmpty()
+        }
         val year = parts.firstOrNull { it.toIntOrNull() != null && it.length == 4 }?.toIntOrNull()
         return listItems(data).mapNotNull { parseItem(it) }.map {
             it.copy(album = it.album.ifBlank { title }, artist = it.artist.ifBlank { artistName }, year = it.year ?: year, cover = it.cover ?: cover)

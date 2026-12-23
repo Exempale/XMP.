@@ -61,7 +61,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
         if (finding) scroll.scrollToItem(0)
     }
     var list by rememberSaveable(search) { mutableStateOf("") }
-    var sort by remember { mutableIntStateOf(0) }
+    var sort by rememberSaveable { mutableIntStateOf(0) }
     var librarySource by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -99,8 +99,11 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                     }
                 }
                 .map { saved -> indexed[saved.track.id]?.copy(track = saved.track) ?: saved }
-                .let { songs -> when (sort) { 1 -> songs.sortedBy { it.track.title.lowercase() }; 2 -> songs.sortedBy { it.track.artist.lowercase() }; else -> songs } }
+                .let { songs -> when (sort) { 1 -> songs.sortedBy { it.track.title.lowercase() }; 2 -> songs.sortedBy { it.track.artist.lowercase() }; else -> songs.sortedByDescending { it.track.addedAt ?: 0L } } }
         }
+    LaunchedEffect(sort, list, librarySource) {
+        if (!search && tab == 0) scroll.scrollToItem(0)
+    }
     val transfers by vm.dao.transfers().collectAsStateWithLifecycle(emptyList())
     val cachedSpotify = remember(transfers) { transfers.filter { it.state == SPOTIFY_CACHED }.map { it.id }.toSet() }
     val visible = remember(sorted, query, librarySource) { filterSavedTracks(sorted, query).filter { librarySource.isEmpty() || (it.track.remote != null && it.track.source == librarySource) } }

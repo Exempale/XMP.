@@ -23,6 +23,36 @@ class MusicTest {
         assertEquals("hq", youtubeQuality(null))
     }
 
+    @Test
+    fun favoriteTimeRecordsTheLikeInsteadOfTheEarlierPlaylistImport() {
+        val old = Track("yt-a", "Title", "Artist", source = "yt", remote = "a", addedAt = 10L)
+        val recent = old.withFavorite(true, 100L)
+        assertEquals(100L, recent.addedAt)
+        assertEquals(100L, recent.withFavorite(true, 200L).addedAt)
+        val removed = recent.withFavorite(false, 300L)
+        assertEquals(100L, removed.addedAt)
+        assertEquals(400L, removed.withFavorite(true, 400L).addedAt)
+    }
+
+    @Test
+    fun followedArtistsOpenInTheirOwnServiceIncludingLegacyIds() {
+        assertEquals("yt", FollowedArtist("UCwLZi-vbr6x1IpXFZiDvDqA", "METAN", null).performer().source)
+        assertEquals("sc", FollowedArtist("sc:123", "A", null).performer().source)
+        assertEquals("123", FollowedArtist("sc:123", "A", null).performer().id)
+        assertEquals("ya", FollowedArtist("123", "A", null).performer().source)
+        assertEquals("sp", FollowedArtist("sp:abc", "A", null).performer().source)
+    }
+
+    @Test
+    fun oldYoutubeCacheIsUpgradedOnlyOnceAndLocalArtIsKept() {
+        val dir = java.io.File("covers")
+        val key = java.util.UUID.nameUUIDFromBytes("yt-test".toByteArray())
+        val track = Track("yt-test", "Test", "Artist", source = "yt")
+        assertTrue(track.copy(art = java.io.File(dir, "$key-hd.jpg").path).needsYoutubeCoverUpdate(dir))
+        assertFalse(track.copy(art = java.io.File(dir, coverFileName(track)).path).needsYoutubeCoverUpdate(dir))
+        assertFalse(track.copy(art = "custom.jpg").needsYoutubeCoverUpdate(dir))
+    }
+
     val t = Track("a", "One", "Artist", ms = 50000)
     val s = Song(t, "file", 1L, null, null, null, null, null, 0, 0, null, 0)
 

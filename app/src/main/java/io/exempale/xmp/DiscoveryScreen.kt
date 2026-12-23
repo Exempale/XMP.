@@ -110,7 +110,7 @@ fun DiscoveryScreen(
     }
     BackHandler { back() }
     val selected = station
-    LaunchedEffect(selected, retry, connected, profile) {
+    LaunchedEffect(selected, retry, connected, profile, source, album, section) {
         rows = emptyList()
         problem = null
         loading = true
@@ -122,13 +122,13 @@ fun DiscoveryScreen(
                 val match =
                     library
                         .firstOrNull {
-                            it.track.album == album?.title &&
+                            it.track.source == albumSource && it.track.album == album?.title &&
                                 it.track.artist == album?.artist &&
                                 it.track.remote != null
                         }
                         ?.track
                 if (match != null) {
-                    val service = vm.repo.provider(match.source)
+                    val service = vm.repo.searchProvider(match.source)
                     val release =
                         service.details(listOf(requireNotNull(match.remote))).firstOrNull {
                             it.id == match.remote && it.album.equals(album?.title, true)
@@ -145,7 +145,7 @@ fun DiscoveryScreen(
                     else "Подключите ${Sources.title(albumSource)} в профиле"
                 return@LaunchedEffect
             }
-            val api = vm.repo.provider(albumSource)
+            val api = vm.repo.searchProvider(albumSource)
             if (menu) {
                 if (choices.isEmpty()) choices = if (albumSource == "ya") api.categories(section == "Жанры") else api.stations()
                 return@LaunchedEffect
@@ -261,7 +261,7 @@ fun DiscoveryScreen(
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(album?.artist ?: "Яндекс Музыка", color = Ink, fontSize = 13.sp)
+                            Text(album?.artist ?: Sources.title(source), color = Ink, fontSize = 13.sp)
                             if (songs.isNotEmpty())
                                 Text("Треков · " + songs.size, color = Red, fontSize = 12.sp)
                         }
@@ -272,8 +272,8 @@ fun DiscoveryScreen(
                     Row(
                         Modifier.fillMaxWidth()
                             .clickable {
-                                if (song.path != null) vm.play(listOf(song), source = "Поиск")
-                                else if (t.remote != null) vm.playRemoteSong(song, "Поиск")
+                                if (song.path != null || t.remote != null)
+                                    vm.playPlaylist(songs, index, source = album?.title ?: "Поиск", ordered = true)
                                 else more(song)
                             }
                             .padding(vertical = 4.dp),

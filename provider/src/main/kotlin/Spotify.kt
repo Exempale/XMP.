@@ -299,7 +299,8 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
                 ?: throw ProviderException("Spotify: неполный ответ коллекции")
             if (rows.isEmpty()) break
             for (row in rows) {
-                val track = row.obj("track") ?: continue
+                if (row !is JsonObject) continue
+                val track = row.obj("track") ?: row.obj("item") ?: continue
                 val id = track.str("id") ?: continue
                 parseTrack(track)?.let { savedDetails[id] = it }
                 val at = row.str("added_at")?.let { t ->
@@ -339,6 +340,7 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
                 ?: throw ProviderException("Spotify: неполный ответ коллекции")
             if (rows.isEmpty()) break
             for (row in rows) {
+                if (row !is JsonObject) continue
                 val id = row.str("id") ?: continue
                 val name = row.str("name") ?: continue
                 // Показываем только свои и совместные списки: чужие не переносятся в медиатеку.
@@ -364,7 +366,7 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
             val rows = (page as? JsonObject)?.get("items") as? kotlinx.serialization.json.JsonArray
                 ?: throw ProviderException("Spotify: неполный ответ коллекции")
             if (rows.isEmpty()) break
-            rows.mapNotNull { (it.obj("item") ?: it.obj("track"))?.let(::parseTrack) }.forEach { out += it }
+            rows.filterIsInstance<JsonObject>().mapNotNull { (it.obj("item") ?: it.obj("track"))?.let(::parseTrack) }.forEach { out += it }
             offset += rows.size
             if (page.str("next") == null) break
         }
@@ -397,10 +399,12 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         require(id.matches(Regex("[A-Za-z0-9]+")))
         val info = get("/artists/$id")
         val artist = parsePerformer(info) ?: throw ProviderException("Исполнитель не найден")
-        val top =
-            get("/artists/$id/top-tracks", mapOf("market" to "from_token"))
-                .array("tracks")
-                .mapNotNull(::parseTrack)
+        val top = try {
+            artistTracks(id)
+        } catch (e: ProviderException) {
+            if (e.statusCode !in setOf(403, 404)) throw e
+            emptyList()
+        }
         val albums =
             get("/artists/$id/albums", mapOf("limit" to "20", "include_groups" to "album,single"))
                 .array("items")
@@ -427,10 +431,20 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
             ))
             val entries = response.array("items")
             if (entries.isEmpty()) break
-            entries.mapNotNullTo(albums) { it.str("id") }
+            val before = albums.size
+            entries.filterIsInstance<JsonObject>().mapNotNullTo(albums) { it.str("id") }
+            if (albums.size == before && response.str("next") != null)
+                throw ProviderException("Spotify: повтор страницы альбомов")
             offset += entries.size
         } while (response.str("next") != null)
-        return albums.flatMap { album(it) }.filter { track ->
+        return albums.flatMap {
+            try {
+                album(it)
+            } catch (e: ProviderException) {
+                if (e.statusCode != 404) throw e
+                emptyList()
+            }
+        }.filter { track ->
             track.performers.any { it.id == id }
         }.distinctBy { it.id }
     }

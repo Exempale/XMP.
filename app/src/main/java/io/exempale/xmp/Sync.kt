@@ -131,15 +131,16 @@ suspend fun Repository.merge(remote: Remote, liked: Boolean): Track =
         val old =
             dao.byRemote(remote.id, source)
                 ?: dao.candidates(remote.ms).singleOrNull {
-                    it.source == source &&
+                    it.source == source && it.remote == null &&
                         matches(it, remote.title, remote.artist, remote.ms)
                 }
+        val pending = dao.queued(syncKey(source, remote.id))
+        val favorite = pending?.liked ?: liked
         val t =
-            old?.copy(
+            old?.withFavorite(favorite, pending?.stamp ?: System.currentTimeMillis())?.copy(
                 remote = remote.id,
-                liked = dao.queued(syncKey(source, remote.id))?.liked ?: liked,
                 art = if (source == Sources.YOUTUBE && remote.cover != null &&
-                    old.art?.let { File(it) == File(dir, coverFileName(old, legacy = true)) } == true
+                    old.needsYoutubeCoverUpdate(dir)
                 ) remote.cover else old.art ?: remote.cover,
                 genre = old.genre ?: remote.genre,
                 year = old.year ?: remote.year,
@@ -153,7 +154,7 @@ suspend fun Repository.merge(remote: Remote, liked: Boolean): Track =
                     remote.cover,
                     remote.id,
                     source,
-                    liked,
+                    favorite,
                     genre = remote.genre,
                     year = remote.year,
                 )
@@ -257,7 +258,8 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         val last = states.find { it.key == fullKey }?.status?.toLongOrNull() ?: 0L
         val now = System.currentTimeMillis()
         val full = inputData.getBoolean("force", false) || now - last > 86400000
-        val existing = dao.songs().first().filter { it.track.source == source }
+        val existing = dao.songs().first().filter { it.track.source == source &&
+            !(source == Sources.YOUTUBE && it.track.needsYoutubeCoverUpdate(repo.dir)) }
             .mapNotNull { it.track.remote }.toSet()
         val targets = if (full) ids else ids - existing
         val sequence = ids.withIndex().associate { it.value to it.index }
@@ -268,7 +270,8 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 for (row in rows) {
                     val prior = dao.byRemote(row.id, source)
                     val item = repo.merge(row, true)
-                    if ((prior == null || prior.addedAt == null || !prior.liked) && dao.audio(item.id) == null)
+                    if ((prior == null || prior.addedAt == null || !prior.liked) && item.liked &&
+                        dao.queued(syncKey(source, row.id)) == null)
                         dao.put(item.copy(addedAt = entries[row.id] ?: now - (sequence[row.id] ?: 0)))
                 }
             }
