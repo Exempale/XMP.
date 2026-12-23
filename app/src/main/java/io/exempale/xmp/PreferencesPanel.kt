@@ -140,8 +140,6 @@ private fun Model.restoreSettings(time: Long) = task {
 @Composable
 fun PersonalSettings(vm: Model, config: Preferences) {
     var open by remember { mutableStateOf(false) }
-    var restore by remember { mutableStateOf<Long?>(null) }
-    val times by backupTimes.collectAsStateWithLifecycle()
     Column(
         Modifier.fillMaxWidth().pane(22).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -193,8 +191,14 @@ fun PersonalSettings(vm: Model, config: Preferences) {
             }
         }
     }
+}
+
+@Composable
+fun SettingsCopies(vm: Model, config: Preferences) {
+    var restore by remember { mutableStateOf<Long?>(null) }
+    val times by backupTimes.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().pane(22).padding(16.dp)) {
+    Column(Modifier.fillMaxWidth()) {
         ProfileSwitch("Автокопии настроек", config[autoKey] != false) {
             vm.setting("autoSettings", it)
         }

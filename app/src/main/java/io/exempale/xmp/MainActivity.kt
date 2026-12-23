@@ -309,7 +309,7 @@ fun App(vm: Model) {
                                 1,
                                 2 -> LibraryScreen(vm, all, pg == 1) { page = 1 }
                                 3 -> RadioScreen(vm,p,id,playing,podcasts,air) { podcasts=it }
-                                4 -> Settings(vm, status, all, { modal="stats" }) { modal = "wave" }
+                                4 -> Settings(vm, status, all) { modal = "stats" }
                             }
                     }
                 }

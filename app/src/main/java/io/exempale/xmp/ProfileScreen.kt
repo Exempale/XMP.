@@ -28,13 +28,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
-fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wave: () -> Unit) {
+fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
     var editProfile by rememberSaveable { mutableStateOf(false) }
     val config by vm.config.collectAsStateWithLifecycle()
     val states by remember { vm.dao.states() }.collectAsStateWithLifecycle(emptyList())
     val pending by remember { vm.dao.unsent() }.collectAsStateWithLifecycle(0)
     val transfers by remember { vm.dao.transfers() }.collectAsStateWithLifecycle(emptyList())
-    val profiles by vm.profiles.collectAsStateWithLifecycle()
     val connected by vm.authenticated.collectAsStateWithLifecycle()
     val telegram by vm.telegram.state.collectAsStateWithLifecycle()
     val stats =
@@ -131,16 +130,19 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
                     }
                     if (syncing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 }
-                HorizontalDivider(color = Color(0xff282828))
-                ProfileRow(
-                    Icons.Outlined.Settings,
-                    "Настройки аккаунта",
-                    if (accountOpen) "Свернуть" else "Автозагрузка · качество",
-                    accountOpen,
-                ) {
-                    accountOpen = !accountOpen
-                }
-                if (accountOpen) {
+            }
+            HorizontalDivider(color = Color(0xff282828))
+            ProfileRow(
+                Icons.Outlined.Settings,
+                "Настройки аккаунта",
+                if (accountOpen) "Свернуть" else "Telegram · вход и загрузки",
+                accountOpen,
+            ) {
+                accountOpen = !accountOpen
+            }
+            if (accountOpen) {
+                TelegramPanel(vm)
+                if (connected) {
                     ProfileSwitch(
                         "Удалять HTTPS-копию при снятии лайка",
                         config[booleanPreferencesKey("removeUnliked")] == true,
@@ -187,9 +189,6 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
         Box(Modifier.fillMaxWidth().pane(20).padding(horizontal=14.dp)) {
             ProfileRow(Icons.Outlined.BarChart,"Статистика","Мои итоги и история",false,statsOpen)
         }
-        TelegramPanel(vm)
-        PersonalSettings(vm,config)
-        UpdatePanel(vm)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             MetricCard(
                 Modifier.weight(1f),
@@ -210,37 +209,8 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
                 "МБ музыки",
             )
         }
-        Box(Modifier.fillMaxWidth().pane(22, true).clickable(onClick = wave)) {
-            LibraryDots(Modifier.matchParentSize())
-            Row(
-                Modifier.padding(17.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(13.dp),
-            ) {
-                Box(
-                    Modifier.size(48.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(Color(0xff321416)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Outlined.GraphicEq,
-                        null,
-                        modifier = Modifier.size(29.dp),
-                        tint = Red,
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("Моя волна", fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
-                    Text(
-                        "Настроить рекомендации · " + profiles.size + " проф.",
-                        color = Ink,
-                        fontSize = 12.sp,
-                    )
-                }
-                Icon(Icons.Outlined.ChevronRight, null, tint = Red)
-            }
-        }
+        PersonalSettings(vm,config)
+        UpdatePanel(vm)
         Text("Настройки", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
         Column(Modifier.fillMaxWidth().pane(20).padding(horizontal = 14.dp, vertical = 5.dp)) {
             val active =
@@ -375,6 +345,8 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit, wav
                 backupOpen = !backupOpen
             }
             if (backupOpen) {
+                SettingsCopies(vm, config)
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Text(
                     "Сохраните теги, отметки, плейлисты и профили в JSON. Восстановление заменяет совпадающие записи.",
                     color = Ink,

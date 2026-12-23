@@ -90,7 +90,7 @@ fun TelegramLoginButton(vm: Model) {
 @Composable
 fun TelegramPanel(vm: Model) {
     val state by vm.telegram.state.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxWidth().pane(22).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Telegram", style = MaterialTheme.typography.titleMedium)
         if (state.name != null) {
             Text("Подключено · ${state.name}", color = Red)
