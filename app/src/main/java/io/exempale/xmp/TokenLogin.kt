@@ -5,6 +5,11 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -25,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,8 +60,10 @@ import kotlinx.coroutines.withContext
 /**
  * Вход в Spotify и SoundCloud как в YouTube Music: WebView со страницей сервиса, где пользователь
  * входит в аккаунт сам, а cookies (sp_dc / oauth_token) подтягиваются автоматически по кнопке
- * «Готово». Дополнительно остаются ручная вставка токена и классический OAuth-редирект через
- * BrowserLogin.
+ * «Готово». User-Agent маскируется под мобильный Chrome: сайты не блокируют встроенный браузер, а
+ * вход через Google, Facebook и Apple работает, потому что провайдеры отсекают WebView по признаку
+ * "; wv)" в агенте. Ошибки сети показываются на экране с кнопкой повтора. Дополнительно остаются
+ * ручная вставка токена и OAuth-редирект через BrowserLogin.
  */
 class TokenLogin : ComponentActivity() {
     private val service by lazy { intent.getStringExtra("service").orEmpty() }
@@ -117,6 +125,9 @@ class TokenLogin : ComponentActivity() {
     private fun LoginScreen() {
         var mode by rememberSaveable { mutableStateOf("web") }
         var found by remember { mutableStateOf(false) }
+        var progress by remember { mutableStateOf(0) }
+        var pageError by remember { mutableStateOf<String?>(null) }
+        var webRef by remember { mutableStateOf<WebView?>(null) }
         var token by remember { mutableStateOf("") }
         var manualId by remember { mutableStateOf("") }
         var needId by remember { mutableStateOf(false) }
@@ -192,7 +203,7 @@ class TokenLogin : ComponentActivity() {
             }
             if (mode == "web") {
                 Text(
-                    "Войдите в аккаунт на странице ниже (удобно по e-mail). Когда вход выполнен, нажмите «Готово» внизу — cookies сохранятся сами.",
+                    "Войдите в аккаунт на странице ниже: по e-mail или через Google, Facebook, Apple. Когда вход выполнен, нажмите «Готово» внизу — cookies сохранятся сами.",
                     color = Ink,
                     fontSize = 12.sp,
                 )
@@ -201,25 +212,84 @@ class TokenLogin : ComponentActivity() {
                         WebView(context).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            // Маскировка под Chrome: убираем метки WebView "; wv)" и Version/4.0,
+                            // которые выдают встроенный браузер и по которым режут вход.
+                            settings.userAgentString =
+                                WebSettings.getDefaultUserAgent(context)
+                                    .replace("; wv)", ")")
+                                    .replace(" Version/4.0", "")
                             val cookies = CookieManager.getInstance()
                             cookies.setAcceptCookie(true)
                             cookies.setAcceptThirdPartyCookies(this, true)
+                            webChromeClient =
+                                object : WebChromeClient() {
+                                    override fun onProgressChanged(
+                                        view: WebView?,
+                                        newProgress: Int,
+                                    ) {
+                                        progress = newProgress
+                                    }
+                                }
                             webViewClient =
                                 object : WebViewClient() {
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         found = captureCookie() != null
                                     }
+
+                                    override fun onReceivedError(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                        error: WebResourceError,
+                                    ) {
+                                        if (request.isForMainFrame)
+                                            pageError =
+                                                error.description?.toString() ?: "сеть недоступна"
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                        response: WebResourceResponse,
+                                    ) {
+                                        if (request.isForMainFrame)
+                                            pageError = "HTTP ${response.statusCode}"
+                                    }
                                 }
                             loadUrl(startUrl)
                         }
                     },
+                    update = { webRef = it },
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     onRelease = {
+                        webRef = null
                         it.stopLoading()
                         it.destroy()
                     },
                 )
-                if (found && !busy)
+                if (progress in 1..99 && pageError == null)
+                    LinearProgressIndicator(
+                        progress = progress / 100f,
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Ruby,
+                        trackColor = Color(0xff292929),
+                    )
+                pageError?.let { fail ->
+                    Text(
+                        "Страница не загрузилась: $fail",
+                        color = Color(0xffffb199),
+                        fontSize = 12.sp,
+                    )
+                    TextButton(
+                        {
+                            pageError = null
+                            webRef?.reload()
+                        },
+                        enabled = !busy,
+                    ) {
+                        Text("Повторить загрузку", color = Ruby, fontSize = 13.sp)
+                    }
+                }
+                if (found && !busy && pageError == null)
                     Text(
                         "✓ Аккаунт распознан — нажмите «Готово»",
                         color = Color(0xff9fdf9f),
@@ -306,6 +376,7 @@ class TokenLogin : ComponentActivity() {
                     onClick = {
                         mode = if (mode == "web") "manual" else "web"
                         error = null
+                        pageError = null
                     },
                     enabled = !busy,
                 ) {
