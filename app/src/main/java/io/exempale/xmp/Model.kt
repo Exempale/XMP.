@@ -93,12 +93,12 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         generation++
         authJob?.cancelAndJoin()
         auth.value = ""
-        results.value = Results(emptyList(), emptyList(), emptyList())
-        playlists.value = emptyList()
+        if (searchSource.value == Sources.YANDEX) clearSearch()
+        if (playlistSource.value == Sources.YANDEX) playlists.value = emptyList()
         withContext(Dispatchers.IO) {
             Vault(c).clear()
             sessionConnected.value = false
-            resetProviders()
+            resetProvider(Sources.YANDEX)
             val w = androidx.work.WorkManager.getInstance(c)
             if (connectedSyncSources(c).isEmpty()) {
                 w.cancelUniqueWork("likes")
@@ -135,6 +135,8 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     fun connectService(service: String, payload: String, transferAfter: Boolean = false) = task {
+        require(service in setOf(Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE))
+        notice.value = "Проверяем аккаунт · " + Sources.title(service)
         withContext(Dispatchers.IO) {
             val api: MusicProvider = when (service) {
                 Sources.SOUNDCLOUD, Sources.SPOTIFY -> browserProvider(c, service, payload.trim())
@@ -147,11 +149,13 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             if (previous != null && previous != uid && !(api is YouTubeMusic && api.containsSessionKey(previous)))
                 throw LoginFailure("Медиатека связана с другим аккаунтом")
             if (api is YouTubeMusic) api.verifyConnection()
-            account.edit().putString("uid:$service", uid).apply()
+            ensureActive()
             if (service == Sources.SPOTIFY) SpotifyBridge.audio?.disconnect()
             synchronized(Vault::class.java) { Vault(c, service).save(payload.trim()) }
+            account.edit().putString("uid:$service", uid).apply()
+            dao.state(SyncState("sync:$service", "Подключено"))
             privatePrefs().edit().putBoolean("svc-$service", true).apply()
-            resetProviders()
+            resetProvider(service)
             refreshServices()
         }
         notice.value = Sources.title(service) + " · подключено"
@@ -161,18 +165,30 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     }
 
     fun disconnectService(service: String) = task {
-        if (service == Sources.SPOTIFY && controller.value?.currentMediaItem?.mediaId?.startsWith("sp-") == true)
-            controller.value?.pause()
+        if (service == Sources.SPOTIFY) {
+            premiumJob?.cancel()
+            if (controller.value?.currentMediaItem?.mediaId?.startsWith("sp-") == true)
+                controller.value?.pause()
+        }
+        if (searchSource.value == service) clearSearch()
+        if (playlistSource.value == service) playlists.value = emptyList()
         withContext(Dispatchers.IO) {
             synchronized(Vault::class.java) { Vault(c, service).clear() }
             privatePrefs().edit().putBoolean("svc-$service", false).apply()
             if (service == Sources.SPOTIFY) {
                 SpotifyBridge.audio?.disconnect()
+                privatePrefs().edit().remove("spPremium").remove("spOfferDismissed").apply()
                 spotifyPremium.value = null
                 spotifyOffer.value = false
             }
-            resetProviders()
+            resetProvider(service)
             refreshServices()
+        }
+        if (connectedSyncSources(c).isEmpty()) {
+            val work = WorkManager.getInstance(c)
+            work.cancelUniqueWork("likes")
+            work.cancelUniqueWork("period")
+            dao.state(SyncState("sync", "Нет аккаунтов"))
         }
         notice.value = Sources.title(service) + " · отключено"
     }
@@ -182,17 +198,19 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         privatePrefs().edit().putBoolean("spOfferDismissed", true).apply()
     }
 
-    /** Определение Premium: поле product из Web API, при его отсутствии — проба плеера. */
-    fun checkSpotify() = task {
-        withContext(Dispatchers.IO) {
-            val api = repo.provider(Sources.SPOTIFY) as Spotify
-            val premium = api.premium()
+    private var premiumJob: Job? = null
+
+    fun checkSpotify() {
+        premiumJob?.cancel()
+        premiumJob = task {
+            if (Sources.SPOTIFY !in services.value) return@task
+            val premium = withContext(Dispatchers.IO) {
+                (repo.provider(Sources.SPOTIFY) as Spotify).premium()
+            }
+            if (Sources.SPOTIFY !in services.value) return@task
             spotifyPremium.value = premium
-            privatePrefs().edit()
-                .putString("spPremium", premium?.toString() ?: "unknown")
-                .apply()
-            if (premium == false && !privatePrefs().getBoolean("spOfferDismissed", false))
-                spotifyOffer.value = true
+            privatePrefs().edit().putString("spPremium", premium?.toString() ?: "unknown").apply()
+            spotifyOffer.value = premium == false && !privatePrefs().getBoolean("spOfferDismissed", false)
         }
     }
 
@@ -269,10 +287,16 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     fun setSource(source: String) {
         if (searchSource.value == source) return
+        clearSearch()
+        searchSource.value = source
+    }
+
+    fun clearSearch() {
         searchJob?.cancel()
+        searchJob = null
+        searching.value = false
         query = ""
         searchError.value = ""
-        searchSource.value = source
         results.value = Results(emptyList(), emptyList(), emptyList())
         page = 0
     }
@@ -285,7 +309,10 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             try {
                 val src = source ?: searchSource.value
                 val index = if (more && text == query) page + 1 else 0
-                if (index == 0) results.value = Results(emptyList(), emptyList(), emptyList())
+                if (index == 0) {
+                    page = 0
+                    results.value = Results(emptyList(), emptyList(), emptyList())
+                }
                 query = text
                 val r = repo.searchProvider(src).search(text, index)
                 currentCoroutineContext().ensureActive()
@@ -303,9 +330,10 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 searchError.value = failure(e)
             } finally {
-                searching.value = false
+                if (currentCoroutineContext().isActive) searching.value = false
             }
         }
     }
@@ -331,7 +359,8 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         playlists.value = emptyList()
         val api = repo.provider(source)
         val rows = api.playlists(api.account())
-        if (playlistSource.value != source) return@task
+        if (playlistSource.value != source ||
+            (if (source == Sources.YANDEX) !authenticated.value else source !in services.value)) return@task
         playlists.value = rows
         if (playlists.value.isEmpty()) notice.value = "Нет плейлистов"
     }
@@ -345,7 +374,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     val updater = ReleaseUpdater(repo.context,viewModelScope)
     val telegram = TelegramLogin(repo.context)
-    val c = repo.context
+    val c get() = repo.context
     val dao = repo.dao
 
     fun <T> Flow<T>.live(initial: T) = stateIn(viewModelScope, SharingStarted.Eagerly, initial)
@@ -715,7 +744,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             } catch (e: Exception) {
                 notice.value =
                     if (e is LoginFailure || e is ProviderException || e.javaClass.simpleName == "HttpException") failure(e)
-                    else "Ошибка · " + e.javaClass.simpleName
+                    else if (e is java.io.IOException) failure(e) else "Ошибка · " + e.javaClass.simpleName
             }
         }
 
@@ -781,6 +810,19 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         }
     }
 
+    fun playLocalSearch(text: String) {
+        val ticket = ++generation
+        task {
+            val matches = withContext(Dispatchers.Default) {
+                val query = text.trim().take(256)
+                repo.playable.first().filter { it.path != null && it.track.matchesMediaSearch(query) }
+            }
+            if (ticket != generation) return@task
+            if (matches.isEmpty()) notice.value = "В медиатеке нет подходящих файлов"
+            else play(matches, source = "Поиск Android")
+        }
+    }
+
     fun play(items: List<Song>, start: Int = 0, wave: Boolean = false, source:String="Медиатека") =
         playMedia(items.map { it.item() }, start, wave,source)
 
@@ -819,7 +861,19 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                     while (ticket == generation && controller.isConnected &&
                         controller.mediaItemCount - controller.currentMediaItemIndex > 6) delay(1000)
                     if (ticket != generation || !controller.isConnected) return@task
-                    val next = coroutineScope { chunk.map { async { resolve(it) } }.awaitAll().filterNotNull() }
+                    val next = coroutineScope {
+                        chunk.map { song ->
+                            async {
+                                try {
+                                    resolve(song)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null // One unavailable track must not stop the rest of the queue.
+                                }
+                            }
+                        }.awaitAll().filterNotNull()
+                    }
                     if (ticket != generation || !controller.isConnected) return@task
                     if (next.isEmpty()) continue
                     val end = controller.mediaItemCount

@@ -35,6 +35,18 @@ fun publicAudio(raw: String): URI {
     return uri
 }
 
+// Never import a partial response as a complete audio file.
+internal fun resumedLength(range: String?, offset: Long, length: Long): Long {
+    val match = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(range.orEmpty())
+        ?: throw IOException("Content-Range")
+    val (start, end, size) = match.destructured
+    val total = size.toLongOrNull() ?: throw IOException("Content-Range")
+    val last = end.toLongOrNull() ?: throw IOException("Content-Range")
+    if (start.toLongOrNull() != offset || last < offset || last >= total ||
+        (length >= 0 && last - offset + 1 != length)) throw IOException("Content-Range")
+    return total
+}
+
 private fun stage(c: Context, id: String) = File(c.filesDir, "parts/$id")
 
 private fun enqueue(c: Context, id: String) {
@@ -123,10 +135,13 @@ private val priorityGate = kotlinx.coroutines.sync.Mutex()
 suspend fun enqueuePriority(repo: Repository, track: Track, manual: Boolean = false) {
     val remote = track.remote ?: return
     if (track.source == Sources.SPOTIFY && io.exempale.provider.SpotifyBridge.audio == null) return
-    if ((!manual && !track.liked) || repo.dao.audio(track.id) != null) return
     val c = repo.context
+    if (!manual && (!track.liked || track.source !in connectedSyncSources(c) ||
+            c.settings.data.first()[booleanPreferencesKey("autoDl")] == false)) return
+    if (repo.dao.audio(track.id) != null) return
     val id = requireNotNull(trackKey(track.source, remote))
     val current = repo.dao.transfer(id)
+    if (!manual && current?.state == "Пауза") return
     if (current?.state == SPOTIFY_CACHED || current?.state?.startsWith("Загрузка") == true || current?.state == "Импорт" || current?.state?.startsWith("Запрос") == true) return
     repo.dao.saveTask(DownloadTask(id, "Приоритетная загрузка"))
     WorkManager.getInstance(c).enqueueUniqueWork("audio-$id", ExistingWorkPolicy.REPLACE,
@@ -210,11 +225,17 @@ class PodcastFetch(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     Vault(c, "podcast-$id").read()
                 } catch (e: Exception) {
                     null
-                } ?: return@withContext Result.failure()
+                } ?: run {
+                    dao.progress(id, "Ошибка", 0)
+                    return@withContext Result.failure()
+                }
             val url =
                 runCatching { publicAudio(raw) }.getOrNull()?.takeIf {
                     it.toASCIIString().startsWith(PODCAST_SITE) && it.path.endsWith(".mp3", true)
-                } ?: return@withContext Result.failure()
+                } ?: run {
+                    dao.progress(id, "Ошибка", 0)
+                    return@withContext Result.failure()
+                }
             val dir = File(c.filesDir, "podcasts").apply { mkdirs() }
             val part = File(dir, "$id.part")
             try {
@@ -307,7 +328,10 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 if (dao.transfer(id)?.active != true) return@withContext Result.success()
                 if (parseTrackKey(id) != null) return@withContext downloadLiked(repo, id)
                 val spec =
-                    Vault(c, "src-$id").read()?.split("\n") ?: return@withContext Result.failure()
+                    Vault(c, "src-$id").read()?.split("\n") ?: run {
+                        dao.progress(id, "Ошибка · добавьте ссылку заново", 0)
+                        return@withContext Result.failure()
+                    }
                 val url = publicAudio(spec.first())
                 val dir = stage(c, id).apply { mkdirs() }
                 val name = url.path.substringAfterLast('/').takeLast(96)
@@ -343,13 +367,17 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     if (status >= 500 || status == 429) throw IOException()
                     require(status == 200 || status == 206)
                     val append = status == 206
-                    if (append)
-                        require(
-                            con.getHeaderField("Content-Range")?.startsWith("bytes $offset-") ==
-                                true
-                        )
                     val size = con.contentLengthLong
-                    val total = if (size < 0) -1 else size + if (append) offset else 0
+                    val total = if (append) {
+                        try {
+                            val etag = con.getHeaderField("ETag")
+                            if (etag != null && offset > 0 && etag != validator.readText()) throw IOException("ETag")
+                            resumedLength(con.getHeaderField("Content-Range"), offset, size)
+                        } catch (e: IOException) {
+                            validator.delete()
+                            throw e
+                        }
+                    } else size
                     require(total <= 1073741824 && dir.usableSpace > maxOf(0, total) * 2 + 33554432)
                     if (!append) {
                         part.delete()
@@ -421,8 +449,10 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 Result.success()
             } catch (e: Exception) {
                 ensureActive()
-                val retry = e is IOException && runAttemptCount < 3
-                dao.progress(id, if (retry) "Повтор позже" else "Ошибка", file?.length() ?: 0)
+                val waiting = e is IOException && e.message == "wifi"
+                val retry = waiting || e is IOException && runAttemptCount < 3
+                val status = if (waiting) "Ожидание Wi-Fi" else if (retry) "Повтор позже" else "Ошибка"
+                dao.progress(id, status, file?.length() ?: 0)
                 if (retry) Result.retry() else Result.failure()
             } finally {
                 gate.unlock()

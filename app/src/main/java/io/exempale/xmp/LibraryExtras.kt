@@ -274,6 +274,7 @@ private fun PlaylistEditor(
                                     check(vm.dao.findList(original.name) == original)
                                     vm.dao.editList(original.name, title, cover)
                                     vm.dao.renameLinks(original.name, title)
+                                    vm.dao.renameImportedList(original.name, title)
                                 }
                             }
                             saved(title)

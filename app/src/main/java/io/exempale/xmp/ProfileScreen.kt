@@ -542,8 +542,6 @@ private fun serviceIntent(vm: Model, service: String) =
             vm.c,
             when (service) {
                 Sources.YOUTUBE -> ServiceAuthActivity::class.java
-                Sources.SPOTIFY,
-                Sources.SOUNDCLOUD -> TokenLogin::class.java
                 else -> BrowserLogin::class.java
             },
         )
@@ -590,7 +588,7 @@ internal fun ServicesPanel(vm: Model) {
             }
         ServiceRow(
             Sources.title(Sources.SPOTIFY),
-            listOfNotNull(spStatus, status(Sources.SPOTIFY)).joinToString(" · "),
+            listOfNotNull(spStatus, status(Sources.SPOTIFY).takeIf { spConnected }).joinToString(" · "),
             { open(Sources.SPOTIFY) },
             if (spConnected) ({ vm.disconnectService(Sources.SPOTIFY) }) else null,
         )
@@ -601,8 +599,11 @@ internal fun ServicesPanel(vm: Model) {
             { open(Sources.YOUTUBE) },
             if (ytConnected) ({ vm.disconnectService(Sources.YOUTUBE) }) else null,
         )
-        if (ytConnected)
-            TextButton({ open(Sources.YOUTUBE) }) { Text("Повторно войти в YouTube Music") }
+        for (service in listOf(Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE)) {
+            if (service in services) TextButton({ open(service) }) {
+                Text("Повторно войти в " + Sources.title(service))
+            }
+        }
     }
     if (Sources.SPOTIFY in services) {
         TextButton({ vm.checkSpotify() }) { Text("Проверить Spotify Premium") }

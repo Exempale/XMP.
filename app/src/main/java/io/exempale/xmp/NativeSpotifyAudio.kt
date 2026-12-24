@@ -156,6 +156,7 @@ internal class NativeSpotifyAudio(private val context: Context, private val repo
 }
 
 /** Media3 reads authenticated Spotify audio directly from the embedded client in memory. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class SpotifyDataSource : BaseDataSource(true) {
     private var stream: AbsChunkedInputStream? = null
     private var uri: Uri? = null

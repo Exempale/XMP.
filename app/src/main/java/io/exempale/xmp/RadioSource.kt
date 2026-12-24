@@ -9,6 +9,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 
 // Never reuse cached bytes for a live URI. For long CBR podcasts use HTTP ranges
 // instead of building a frame index by reading from the start on each forward seek.
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class RadioSource(private val standard: MediaSource.Factory) :
     MediaSource.Factory by standard {
     private val http = DefaultHttpDataSource.Factory()

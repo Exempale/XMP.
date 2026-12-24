@@ -960,7 +960,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                             .firstOrNull { it.path != null && it.track.id == mediaId }
                             ?.let(::audio)
                 return com.google.common.util.concurrent.Futures.immediateFuture(
-                    if (item == null) LibraryResult.ofError<MediaItem>(-3)
+                    if (item == null) LibraryResult.ofError<MediaItem>(SessionError.ERROR_BAD_VALUE)
                     else LibraryResult.ofItem(item, null)
                 )
             }

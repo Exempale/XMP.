@@ -43,14 +43,21 @@ class MainActivity : ComponentActivity() {
     private val vm by viewModels<Model>()
     private val notificationPermission = registerForActivityResult(RequestPermission()) {}
 
+    private fun handleMediaSearch(intent: android.content.Intent) {
+        if (intent.action == android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+            vm.playLocalSearch(intent.getStringExtra(android.app.SearchManager.QUERY).orEmpty())
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        handleMediaSearch(intent)
         if (intent.action == "xmp.more") vm.widgetMenu.value = true
         if (intent.action == "xmp.radio") vm.radioTab.value = true
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) handleMediaSearch(intent)
         if (savedInstanceState == null && intent.action == "xmp.more") vm.widgetMenu.value = true
         if (savedInstanceState == null && intent.action == "xmp.radio") vm.radioTab.value = true
         enableEdgeToEdge(

@@ -188,7 +188,8 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
     }
     BackHandler(!home) { reset() }
     LaunchedEffect(term, source) {
-        if (term.isNotEmpty() && !link) {
+        if (term.isEmpty() || link) vm.clearSearch()
+        else {
             delay(300)
             if (term != vm.query) vm.search(term, source = source)
         }

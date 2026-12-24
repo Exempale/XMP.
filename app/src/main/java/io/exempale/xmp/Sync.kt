@@ -83,7 +83,7 @@ fun schedule(c: Context, periodic: Boolean = false, force: Boolean = false) {
 
 // Создание OkHttp и Retrofit на каждый вызов дорого: при очереди загрузок это подвешивало
 // приложение. Провайдер кэшируется по токену и переиспользуется.
-private var cachedProvider: Pair<String, MusicProvider>? = null
+@Volatile private var cachedProvider: Pair<String, MusicProvider>? = null
 private val cachedServices = java.util.concurrent.ConcurrentHashMap<String, MusicProvider>()
 
 suspend fun Repository.provider(source: String = "ya"): MusicProvider =
@@ -94,11 +94,11 @@ suspend fun Repository.provider(source: String = "ya"): MusicProvider =
                 cachedProvider?.takeIf { it.first == token }?.second
                     ?: Yandex(token).also { cachedProvider = token to it }
             }
-            "sc", "sp" -> cachedServices.getOrPut(source) {
+            "sc", "sp" -> cachedServices.computeIfAbsent(source) {
                 val saved = Vault(context, source).read() ?: throw LoginFailure("Подключите сервис в профиле")
                 browserProvider(context, source, saved)
             }
-            "yt" -> cachedServices.getOrPut(source) {
+            "yt" -> cachedServices.computeIfAbsent(source) {
                 val cookie = Vault(context, "yt").read() ?: throw LoginFailure("Подключите YouTube Music в профиле")
                 YouTubeMusic(cookie)
             }
@@ -112,9 +112,9 @@ suspend fun Repository.searchProvider(source: String): MusicProvider =
     if (source == Sources.YOUTUBE && Vault(context, source).read() == null) publicYoutube else provider(source)
 
 /** Сброс кэша провайдеров после входа, выхода или отключения сервиса. */
-fun resetProviders() {
-    cachedServices.clear()
-    cachedProvider = null
+fun resetProvider(source: String) {
+    if (source == Sources.YANDEX) cachedProvider = null
+    else cachedServices.remove(source)
 }
 
 suspend fun Repository.merge(remote: Remote, liked: Boolean): Track =
@@ -173,7 +173,13 @@ suspend fun Repository.syncPlaylist(api: MusicProvider, uid: String, source: Str
         val stored = dao.pref(key)?.value
         val title = stored ?: run {
             val base = Sources.title(source) + " · " + ref.title
-            if (dao.findList(base) == null) base else "$base · ${ref.kind}"
+            var candidate = base
+            var suffix = 1
+            while (dao.findList(candidate) != null) {
+                candidate = "$base · ${ref.kind}" + if (suffix == 1) "" else " ($suffix)"
+                suffix++
+            }
+            candidate
         }
         dao.playlist(Playlist(title))
         dao.pref(UserPreference(key, title))
@@ -205,10 +211,12 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 try {
                     dao.state(SyncState("sync", "Синхронизация · " + Sources.title(source)))
                     synchronize(repo, source)
-                    dao.state(SyncState("sync:$source", "Готово"))
+                    if (source in connectedSyncSources(applicationContext))
+                        dao.state(SyncState("sync:$source", "Готово"))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if (source !in connectedSyncSources(applicationContext)) continue
                     val message = Sources.title(source) + " · " + failure(e)
                     failures += message
                     dao.state(SyncState("sync:$source", message))
@@ -238,6 +246,7 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         // Confirm only against the fresh remote snapshot, keeping any newer local changes.
         var writeError: Exception? = null
         for (action in sent) {
+            if (source !in connectedSyncSources(applicationContext)) return
             try { api.change(uid, parseSyncKey(action.remote).second, action.liked) }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { writeError = e }
@@ -257,6 +266,7 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         val sequence = ids.withIndex().associate { it.value to it.index }
         var count = 0
         for (batch in targets.chunked(50)) {
+            if (source !in connectedSyncSources(applicationContext)) return
             val rows = api.details(batch).filter { it.id in batch && it.source == source }.distinctBy { it.id }
             repo.db.withTransaction {
                 for (row in rows) {
@@ -270,6 +280,7 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             count += rows.size
             dao.state(SyncState("sync", Sources.title(source) + " · $count из ${targets.size}"))
         }
+        if (source !in connectedSyncSources(applicationContext)) return
         val cleanup = repo.context.settings.data.first()[booleanPreferencesKey("removeUnliked")] == true
         val acknowledged = confirmedForSource(source, sent, ids)
         val removals = acknowledged.filterNot { it.liked }.map { parseSyncKey(it.remote).second }.toSet()

@@ -240,14 +240,17 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
     }
 
     /** Статус подписки из профиля; поле product Spotify постепенно убирает из Web API. */
-    suspend fun product(): String? = runCatching { get("/me").str("product") }.getOrNull()
+    suspend fun product(): String? = get("/me").str("product")
 
     /**
      * Определение Premium без поля product: для аккаунтов Free эфемерный плеер отвечает
      * 403 PREMIUM_REQUIRED подтверждает отсутствие подписки; обычный ответ не доказывает Premium.
      */
     suspend fun premium(): Boolean? {
-        product()?.let { return it == "premium" }
+        when (product()) {
+            "premium" -> return true
+            "free", "open" -> return false
+        }
         return withContext(Dispatchers.IO) {
             val request =
                 Request.Builder().url((API + "/me/player").toHttpUrl())
@@ -273,7 +276,7 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
     }
 
     override suspend fun account(): String =
-        get("/me").str("id") ?: throw ProviderException("Нет профиля Spotify")
+        get("/me").str("id")?.takeIf(String::isNotBlank) ?: throw ProviderException("Нет профиля Spotify")
 
     override suspend fun downloadInfo(id: String): List<AudioVariant> {
         val stream = SpotifyBridge.audio?.stream(id, "hq") ?: return emptyList()
@@ -288,31 +291,67 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         return listOf(stream)
     }
 
-    private val savedDetails = java.util.concurrent.ConcurrentHashMap<String, Remote>()
+    @Volatile private var savedDetails: Map<String, Remote> = emptyMap()
+
+    private suspend fun collection(path: String, legacy: String? = null, consume: (JsonElement) -> Unit) {
+        var offset = 0
+        var route = path
+        val seen = mutableSetOf<String>()
+        var total: Long? = null
+        while (true) {
+            val params = mapOf("limit" to "50", "offset" to offset.toString())
+            val page = try { get(route, params) } catch (e: ProviderException) {
+                if (offset != 0 || legacy == null || e.statusCode !in setOf(404, 405)) throw e
+                route = legacy
+                get(route, params)
+            }
+            val rows = (page as? JsonObject)?.get("items") as? kotlinx.serialization.json.JsonArray
+                ?: throw ProviderException("Spotify: неполный ответ коллекции")
+            val next = page.str("next")?.takeIf { it.isNotBlank() }
+            val size = page.long("total")
+            if (total != null && size != null && total != size)
+                throw ProviderException("Spotify: коллекция изменилась во время синхронизации")
+            if (total == null) total = size
+            if (page.long("offset")?.let { it != offset.toLong() } == true ||
+                next != null && (rows.isEmpty() || !seen.add(next)))
+                throw ProviderException("Spotify: неверный порядок страниц")
+            offset += rows.size
+            if (total != null && (offset > total || next == null && offset < total))
+                throw ProviderException("Spotify: неполный ответ коллекции")
+            rows.forEach(consume)
+            if (next == null) return
+        }
+    }
 
     override suspend fun entries(uid: String): Map<String, Long?> {
         val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT)
         format.timeZone = TimeZone.getTimeZone("UTC")
         val out = mutableMapOf<String, Long?>()
-        var offset = 0
-        while (true) {
-            val page = get("/me/tracks", mapOf("limit" to "50", "offset" to offset.toString()))
-            val rows = (page as? JsonObject)?.get("items") as? kotlinx.serialization.json.JsonArray
-                ?: throw ProviderException("Spotify: неполный ответ коллекции")
-            if (rows.isEmpty()) break
-            for (row in rows) {
-                if (row !is JsonObject) continue
-                val track = row.obj("track") ?: row.obj("item") ?: continue
-                val id = track.str("id") ?: continue
-                parseTrack(track)?.let { savedDetails[id] = it }
-                val at = row.str("added_at")?.let { t ->
-                    runCatching { format.parse(t)?.time }.getOrNull()
-                }
-                out[id] = at
+        val details = mutableMapOf<String, Remote>()
+        var unresolved = false
+        collection("/me/tracks") { row ->
+            if (row is kotlinx.serialization.json.JsonNull) {
+                unresolved = true
+                return@collection
             }
-            offset += rows.size
-            if (page.str("next") == null) break
+            if (row !is JsonObject || ("track" !in row && "item" !in row))
+                throw ProviderException("Spotify: некорректная запись в лайках")
+            val track = row.obj("track") ?: row.obj("item")
+            if (track == null) {
+                unresolved = true
+                return@collection
+            }
+            if (track.bool("is_local") == true) return@collection
+            val id = track.str("id")?.takeIf { it.isNotBlank() }
+                ?: throw ProviderException("Spotify: не удалось прочитать список лайков")
+            parseTrack(track)?.let { details[id] = it }
+            val at = row.str("added_at")?.let { t ->
+                runCatching { format.parse(t)?.time }.getOrNull()
+            }
+            out[id] = at
         }
+        if (unresolved && out.isEmpty()) throw ProviderException("Spotify: все записи временно недоступны")
+        savedDetails = details
         return out
     }
 
@@ -335,22 +374,12 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
 
     override suspend fun playlists(uid: String): List<CollectionRef> {
         val out = mutableListOf<CollectionRef>()
-        var offset = 0
-        while (true) {
-            val page = get("/me/playlists", mapOf("limit" to "50", "offset" to offset.toString()))
-            val rows = (page as? JsonObject)?.get("items") as? kotlinx.serialization.json.JsonArray
-                ?: throw ProviderException("Spotify: неполный ответ коллекции")
-            if (rows.isEmpty()) break
-            for (row in rows) {
-                if (row !is JsonObject) continue
-                val id = row.str("id") ?: continue
-                val name = row.str("name") ?: continue
-                // Показываем только свои и совместные списки: чужие не переносятся в медиатеку.
-                val own = row.obj("owner")?.str("id") == uid || row.bool("collaborative") == true
-                if (own) out += CollectionRef(id, name)
-            }
-            offset += rows.size
-            if (page.str("next") == null) break
+        collection("/me/playlists") { row ->
+            if (row !is JsonObject) return@collection
+            val id = row.str("id") ?: return@collection
+            val name = row.str("name") ?: return@collection
+            if (row.obj("owner")?.str("id") == uid || row.bool("collaborative") == true)
+                out += CollectionRef(id, name)
         }
         return out
     }
@@ -358,19 +387,11 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
     override suspend fun playlist(uid: String, kind: String): List<Remote> {
         require(kind.matches(Regex("[A-Za-z0-9]+")))
         val out = mutableListOf<Remote>()
-        var offset = 0
-        while (true) {
-            val params = mapOf("limit" to "50", "offset" to offset.toString())
-            val page = try { get("/playlists/$kind/items", params) } catch (e: ProviderException) {
-                if (e.statusCode !in setOf(404, 405)) throw e
-                get("/playlists/$kind/tracks", params)
-            }
-            val rows = (page as? JsonObject)?.get("items") as? kotlinx.serialization.json.JsonArray
-                ?: throw ProviderException("Spotify: неполный ответ коллекции")
-            if (rows.isEmpty()) break
-            rows.filterIsInstance<JsonObject>().mapNotNull { (it.obj("item") ?: it.obj("track"))?.let(::parseTrack) }.forEach { out += it }
-            offset += rows.size
-            if (page.str("next") == null) break
+        collection("/playlists/$kind/items", "/playlists/$kind/tracks") { row ->
+            if (row is kotlinx.serialization.json.JsonNull) return@collection
+            if (row !is JsonObject || ("item" !in row && "track" !in row))
+                throw ProviderException("Spotify: некорректная запись плейлиста")
+            (row.obj("item") ?: row.obj("track"))?.let(::parseTrack)?.let(out::add)
         }
         return out
     }
@@ -459,12 +480,14 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
         val cover = data.array("images").firstOrNull()?.str("url")
         val rows = mutableListOf<Remote>()
         var page = data.obj("tracks") ?: return emptyList()
+        val seen = mutableSetOf<String>()
         var offset = 0
         while (true) {
             val entries = page.array("items")
             if (entries.isEmpty()) break
             rows += entries.mapNotNull { parseTrack(it)?.copy(album = title, year = year, cover = cover, albumId = id) }
-            if (page.str("next") == null) break
+            val next = page.str("next") ?: break
+            if (!seen.add(next)) throw ProviderException("Spotify: повтор страницы альбома")
             offset += entries.size
             page = get("/albums/$id/tracks", mapOf("market" to "from_token", "limit" to "50", "offset" to offset.toString())).jsonObject
         }

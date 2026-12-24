@@ -110,6 +110,11 @@ data class PendingSyncAction(
     val stamp: Long = System.currentTimeMillis(),
 )
 
+internal fun Track.matchesMediaSearch(query: String): Boolean =
+    query.isBlank() || listOf(title, artist, album, "$artist $title", "$title $artist").any {
+        it.contains(query, ignoreCase = true)
+    }
+
 data class Song(
     @Embedded val track: Track,
     val path: String?,
@@ -213,6 +218,8 @@ interface Library {
     suspend fun editList(old:String,name:String,cover:String?)
     @Query("UPDATE PlaylistTrack SET list=:name WHERE list=:old")
     suspend fun renameLinks(old:String,name:String)
+    @Query("UPDATE UserPreference SET value=:name WHERE value=:old AND `key` LIKE 'playlist:%'")
+    suspend fun renameImportedList(old: String, name: String)
     @Query("SELECT * FROM PlaylistTrack WHERE list=:name ORDER BY COALESCE(position,rowid),rowid")
     suspend fun ordered(name:String):List<PlaylistTrack>
     @Query("DELETE FROM PlaylistTrack WHERE list=:name AND id=:id")
