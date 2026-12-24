@@ -1,12 +1,13 @@
 package io.exempale.xmp
 
-import android.annotation.SuppressLint
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,17 +32,17 @@ class ServiceAuthActivity : ComponentActivity() {
     private val watchId by lazy {
         intent.getStringExtra("watchId")?.takeIf { service == Sources.YOUTUBE && it.matches(Regex("[A-Za-z0-9_-]{11}")) }
     }
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
+        enableEdgeToEdge()
         setContent { AuthScreen() }
     }
 
     @Composable
     private fun AuthScreen() {
-        Column(Modifier.fillMaxSize().background(Color(0xff0d0d0f)).safeDrawingPadding()) {
+        Column(Modifier.fillMaxSize().background(Color(0xff0d0d0f)).safeDrawingPadding().imePadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -74,11 +75,18 @@ class ServiceAuthActivity : ComponentActivity() {
             AndroidView(
                 factory = { context ->
                     WebView(context).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
+                        configureServicePage()
                         if (watchId != null) settings.mediaPlaybackRequiresUserGesture = false
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        webViewClient = WebViewClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView, request: android.webkit.WebResourceRequest
+                            ): Boolean = request.isForMainFrame && !trustedPage(request.url.toString(), youtube = true)
+
+                            override fun onPageStarted(view: WebView, url: String, icon: android.graphics.Bitmap?) {
+                                if (!trustedPage(url, youtube = true)) view.stopLoading()
+                            }
+                        }
                         loadUrl(watchId?.let { "https://music.youtube.com/watch?v=$it" } ?: "https://music.youtube.com/")
                     }
                 },

@@ -1,5 +1,8 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
+
 import android.os.Bundle
 import androidx.activity.*
 import androidx.activity.compose.*
@@ -69,7 +72,7 @@ class MainActivity : ComponentActivity() {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             val prefs = getSharedPreferences("release_cache", 0)
             if (!prefs.getBoolean("notificationPermissionAsked", false)) {
-                prefs.edit().putBoolean("notificationPermissionAsked", true).apply()
+                prefs.edit { putBoolean("notificationPermissionAsked", true) }
                 notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }
         }
@@ -222,7 +225,7 @@ fun App(vm: Model) {
     fun like() {
         if (id == LIVE_ID) { live?.let { vm.radioLike(it) { vm.notice.value = "Выберите версию трека во вкладке Радио" } }; return }
         if (id.startsWith("device-")) {
-            song?.path?.let { vm.load(listOf(android.net.Uri.parse(it)), false, "♥") }
+            song?.path?.let { vm.load(listOf(it.toUri()), false, "♥") }
             return
         }
         if (id.startsWith("stream-")) {

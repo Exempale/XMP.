@@ -1,5 +1,11 @@
 package io.exempale.xmp
 
+import androidx.core.net.toUri
+
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+
 import android.content.Intent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -49,7 +55,7 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
     ModalBottomSheet(
         onDismissRequest = close,
         containerColor = Color(0xff141414),
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
     ) {
         Column(
             Modifier.fillMaxWidth()
@@ -100,8 +106,8 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
                 ) {
                     vm.toggleSong(song)
                 }
-                Tile(Icons.Outlined.PlaylistAdd, "В плейлист") { dialog = "playlist" }
-                Tile(Icons.Outlined.QueueMusic, "В очередь") {
+                Tile(Icons.AutoMirrored.Outlined.PlaylistAdd, "В плейлист") { dialog = "playlist" }
+                Tile(Icons.AutoMirrored.Outlined.QueueMusic, "В очередь") {
                     vm.task {
                         val item =
                             if (local) song.item()
@@ -165,7 +171,9 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
             Action(Icons.Outlined.Tune, "Характеристики трека") { dialog = "features" }
             if (device)
                 Action(Icons.Outlined.Add, "Импортировать") {
-                    vm.load(listOf(android.net.Uri.parse(song.path)), false, "")
+                    val path = song.path
+                    if (path.isNullOrBlank()) vm.notice.value = "Файл трека недоступен"
+                    else vm.load(listOf(path.toUri()), false, "")
                     close()
                 }
             else {

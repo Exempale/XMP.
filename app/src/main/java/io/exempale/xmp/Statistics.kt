@@ -1,5 +1,9 @@
 package io.exempale.xmp
 
+import androidx.core.graphics.createBitmap
+
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.*
@@ -101,7 +105,7 @@ private class Report(
         rows.timeBy {
             it.dateTime()
                 .dayOfWeek
-                .getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale("ru"))
+                .getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.forLanguageTag("ru"))
         }
     val hours = rows.timeBy { "%02d".format(it.dateTime().hour) }
     val bestArtist = artists.firstOrNull()?.key
@@ -348,7 +352,7 @@ fun Statistics(vm: Model, all: List<Song>, close: () -> Unit) {
     LaunchedEffect(section, period) { list.scrollToItem(0) }
     Column(Modifier.fillMaxSize().padding(horizontal = 17.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Btn(Icons.Outlined.ArrowBack, "Назад", action = close)
+            Btn(Icons.AutoMirrored.Outlined.ArrowBack, "Назад", action = close)
             Text("Статистика", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 25.sp)
             Btn(Icons.Outlined.IosShare, "Сохранить карточку", Red) {
                 card.launch("XMP-$until.png")
@@ -557,7 +561,7 @@ fun Statistics(vm: Model, all: List<Song>, close: () -> Unit) {
 
 private fun saveCard(vm: Model, uri: Uri, data: Report) {
     val bitmap =
-        android.graphics.Bitmap.createBitmap(1080, 1350, android.graphics.Bitmap.Config.ARGB_8888)
+        createBitmap(1080, 1350)
     val canvas = android.graphics.Canvas(bitmap)
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     canvas.drawColor(0xff0a090c.toInt())

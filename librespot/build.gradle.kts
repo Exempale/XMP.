@@ -2,12 +2,12 @@ import com.google.protobuf.gradle.proto
 
 plugins {
     id("com.android.library")
-    id("com.google.protobuf") version "0.9.5"
+    id("com.google.protobuf") version "0.10.1"
 }
 
 android {
     namespace = "xyz.gianlu.librespot"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig {
         minSdk = 26
         consumerProguardFiles("consumer-rules.pro")
@@ -36,6 +36,6 @@ dependencies {
     api("com.google.code.gson:gson:2.11.0")
     api("org.jcraft:jorbis:0.0.17")
     api("com.badlogicgames.jlayer:jlayer:1.0.2-gdx")
-    api("com.squareup.okhttp3:okhttp:4.12.0")
+    api(libs.http)
     testImplementation("junit:junit:4.13.2")
 }

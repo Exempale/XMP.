@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+
 import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
@@ -74,7 +76,7 @@ internal class NativeSpotifyAudio(private val context: Context, private val repo
             .create()
         session = opened
         sessionAccount = uid
-        context.getSharedPreferences("account", 0).edit().putString("uid:sp", uid).apply()
+        context.getSharedPreferences("account", 0).edit { putString("uid:sp", uid) }
         opened
     }
 
@@ -105,7 +107,7 @@ internal class NativeSpotifyAudio(private val context: Context, private val repo
             var read = 0L
             stream.use {
                 val expected = it.available().toLong()
-                if (expected <= 0 || expected > 536870912L || context.cacheDir.usableSpace < expected + 33554432L)
+                if (expected <= 0 || expected > 536870912L || context.cacheDir.availableBytesNow() < expected + 33554432L)
                     throw IOException("Недостаточно места для кэша Spotify")
                 val buffer = ByteArray(64 * 1024)
                 try {
@@ -123,7 +125,7 @@ internal class NativeSpotifyAudio(private val context: Context, private val repo
             }
             if (!active.cache().hasCompleteFile(fileId, expectedSize))
                 throw IOException("Librespot не сохранил весь зашифрованный поток")
-            context.getSharedPreferences("spotify_cache", 0).edit().putString(id, fileId).apply()
+            context.getSharedPreferences("spotify_cache", 0).edit { putString(id, fileId) }
             read
         }
 
@@ -142,7 +144,7 @@ internal class NativeSpotifyAudio(private val context: Context, private val repo
                 !file.exists() || file.delete()
             }
         }
-        if (removed) records.edit().remove(id).apply()
+        if (removed) records.edit { remove(id) }
         removed
     }
 

@@ -116,7 +116,7 @@ fun rank(
                     prev != null &&
                         it.track.id != seed?.track?.id &&
                         it.track.artist != prev.artist &&
-                        (it.track.genre == null || it.track.genre != prev?.genre)
+                        (it.track.genre == null || it.track.genre != prev.genre)
                 }
             add(pool.removeAt(i.coerceAtLeast(0)))
         }

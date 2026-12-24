@@ -1,0 +1,24 @@
+<resources>
+    <string name="widget_more">Действия</string>
+    <string name="widget_like">Нравится</string>
+    <string name="widget_shuffle">Перемешать</string>
+    <string name="widget_repeat">Повтор</string>
+    <string name="widget_previous">Предыдущий</string>
+    <string name="widget_live">Прямой эфир</string>
+    <string name="widget_play_pause">Пуск или пауза</string>
+    <string name="widget_radio">Радио</string>
+    <string name="widget_next">Следующий</string>
+    <string name="widget_volume">Уровень звука</string>
+    <string name="widget_station">MEDVED RADIO</string>
+    <string name="widget_radio_caption">· RADIO ·</string>
+    <string name="widget_zero">0:00</string>
+    <string name="widget_wave">Моя волна</string>
+    <string name="widget_live_label">Прямой эфир ●</string>
+    <string name="widget_station_name">Medved Radio</string>
+    <string name="widget_brand">MEDVED</string>
+    <string name="widget_app">XMP.</string>
+    <string name="widget_open">Открыть плеер</string>
+    <string name="widget_pause">Пауза</string>
+    <string name="widget_play">Воспроизвести</string>
+    <string name="widget_unlike">Убрать из избранного</string>
+</resources>

@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.core.graphics.get
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -62,7 +64,7 @@ fun ThemeSync(vm: Model, art: String?) {
                 val bins = FloatArray(36)
                 val hsv = FloatArray(3)
                 for (x in 0 until bitmap.width) for (y in 0 until bitmap.height) {
-                    android.graphics.Color.colorToHSV(bitmap.getPixel(x, y), hsv)
+                    android.graphics.Color.colorToHSV(bitmap[x, y], hsv)
                     if (hsv[2] > .18f && hsv[1] > .22f)
                         bins[(hsv[0] / 10).toInt() % 36] += hsv[1] * hsv[2]
                 }
@@ -166,10 +168,8 @@ fun PersonalSettings(vm: Model, config: Preferences) {
             var value by remember(seconds) { mutableFloatStateOf(seconds.toFloat()) }
             Text(if (value < 1) "Без пауз · Gapless" else "Crossfade · " + value.toInt() + " с")
             Slider(
-                value,
+                remember { SliderState(value, 11, 0f..12f) }.also { it.value = value },
                 { value = it },
-                valueRange = 0f..12f,
-                steps = 11,
                 onValueChangeFinished = { vm.setting("fadeSeconds", value.toInt()) },
             )
             HorizontalDivider(color = Line)
@@ -219,7 +219,7 @@ fun SettingsCopies(vm: Model, config: Preferences) {
                         java.text
                             .SimpleDateFormat(
                                 "dd.MM.yyyy · HH:mm:ss",
-                                java.util.Locale.getDefault(),
+                                androidx.compose.ui.platform.LocalLocale.current.platformLocale,
                             )
                             .format(java.util.Date(time)),
                         color = Color.White,

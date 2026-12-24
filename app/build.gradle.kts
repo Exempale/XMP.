@@ -1,6 +1,5 @@
 plugins {
  alias(libs.plugins.android)
- alias(libs.plugins.kotlin)
  alias(libs.plugins.compose)
  alias(libs.plugins.ksp)
  alias(libs.plugins.hilt)
@@ -10,9 +9,9 @@ val yandexId = providers.gradleProperty("XMP_YANDEX_CLIENT_ID").orElse(providers
 require(yandexId.isEmpty() || yandexId.matches(Regex("[a-zA-Z0-9]{8,128}")))
 android {
  namespace="io.exempale.xmp"
- compileSdk=36
+ compileSdk { version = release(37) { minorApiLevel = 1 } }
  defaultConfig {
-    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=36; versionCode=64; versionName="0.64"
+    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=37; versionCode=65; versionName="0.65"
     for (field in listOf("SPOTIFY_ID", "SOUNDCLOUD_ID", "SOUNDCLOUD_TOKEN_URL")) {
         val key = "XMP_" + field.replace("_ID", "_CLIENT_ID")
         val value = providers.gradleProperty(key).orElse(providers.environmentVariable(key)).orNull.orEmpty().trim()
@@ -33,7 +32,7 @@ dependencies {
  implementation(project(":librespot"))
  implementation(platform(libs.bom))
  implementation(libs.activity)
- implementation("net.openid:appauth:0.11.1")
+ implementation(libs.appauth)
  implementation(libs.material)
  implementation(libs.icons)
  implementation(libs.life)
@@ -51,4 +50,15 @@ dependencies {
  ksp(libs.dac)
  ksp(libs.dic)
  testImplementation(libs.test)
+}
+
+// Hilt 2.61 pulls a metadata reader older than the Kotlin compiler used here.
+configurations.configureEach {
+    if (name.startsWith("hiltAnnotationProcessor")) {
+        resolutionStrategy.eachDependency {
+            if (requested.group == "org.jetbrains.kotlin" && requested.name == "kotlin-metadata-jvm") {
+                useVersion(libs.versions.kt.get())
+            }
+        }
+    }
 }

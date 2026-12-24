@@ -27,7 +27,7 @@ internal object PublicYouTubeAudio {
                 builder.method(method, request.dataToSend()?.toRequestBody()
                     ?: if (method == "POST") ByteArray(0).toRequestBody() else null)
                 http.newCall(builder.build()).execute().use {
-                    return Response(it.code, it.message, it.headers.toMultimap(), it.body?.string().orEmpty(), it.request.url.toString())
+                    return Response(it.code, it.message, it.headers.toMultimap(), it.body.string(), it.request.url.toString())
                 }
             }
         })

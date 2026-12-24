@@ -1,5 +1,8 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+import androidx.core.graphics.createBitmap
+
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -61,7 +64,13 @@ private object WidgetControls {
     private val commands =
         mutableListOf<Pair<String, android.content.BroadcastReceiver.PendingResult>>()
     private val release = Runnable {
-        connection?.let { runCatching { MediaController.releaseFuture(it) } }
+        connection?.let { future ->
+            try {
+                MediaController.releaseFuture(future)
+            } catch (e: RuntimeException) {
+                Log.w("XMP.Widget", "Controller release failed", e)
+            }
+        }
         connection = null
     }
 
@@ -157,13 +166,12 @@ private var previousWidgets = emptySet<Int>()
 
 /** Последний отрендеренный вид: launcher может убить процесс, но виджет обязан жить. */
 private fun persist(context: Context, state: WidgetState) {
-    context.getSharedPreferences("widget_state", 0)
-        .edit()
-        .putString("title", state.title)
-        .putString("artist", state.artist.toString())
-        .putBoolean("playing", state.playing)
-        .putBoolean("radio", state.radio)
-        .apply()
+    context.getSharedPreferences("widget_state", 0).edit {
+        putString("title", state.title)
+        putString("artist", state.artist)
+        putBoolean("playing", state.playing)
+        putBoolean("radio", state.radio)
+    }
 }
 
 /** Красная точка «прямой эфир» — как на сайте станции. */
@@ -181,7 +189,7 @@ private fun liveSubtitle(): CharSequence {
 
 // RemoteViews has no custom drawing. Send only the small waveform bitmap between full updates.
 private fun radioWave(playing: Boolean, now: Long): Bitmap {
-    val bitmap = Bitmap.createBitmap(320, 52, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(320, 52)
     val canvas = android.graphics.Canvas(bitmap)
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     val level = if (playing) Audio.meter.value.coerceIn(0f, 1f) else 0f
@@ -209,6 +217,7 @@ private fun renderRadioWidget(context: Context, manager: AppWidgetManager, type:
         return
     }
     view.setTextViewText(R.id.widget_artist, liveSubtitle())
+    view.describeButtons(context, state)
     view.setImageViewResource(R.id.widget_play, if (state.playRequested) R.drawable.w_pause else R.drawable.w_play)
     view.setImageViewResource(R.id.widget_heart, if (state.liked) R.drawable.w_heart_active else R.drawable.w_heart)
     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -264,10 +273,10 @@ fun renderWidgets(
                     if (radio) null else cover,
                     player.playWhenReady == true || starting,
                     player.isPlaying == true,
-                    player.displayDuration() ?: 0L,
+                    player.displayDuration(),
                     liked,
                     player.shuffleModeEnabled == true,
-                    player.repeatMode ?: Player.REPEAT_MODE_OFF,
+                    player.repeatMode,
                     radio,
                 )
             else
@@ -315,6 +324,7 @@ fun renderWidgets(
             view.setProgressBar(R.id.widget_progress, 1000, snapshot.progress, false)
             view.setTextViewText(R.id.widget_time, clock(snapshot.elapsed))
             if (full) {
+                view.describeButtons(context, state)
                 view.setTextViewText(R.id.widget_title, state.title)
                 // Красная точка «прямой эфир» — как на сайте станции.
                 view.setTextViewText(
@@ -401,4 +411,13 @@ fun restoreWidgets(context: Context) {
             runCatching { android.graphics.BitmapFactory.decodeFile(it.path) }.getOrNull()
         }
     renderWidgets(context, null, cover, force = true)
+}
+
+private fun RemoteViews.describeButtons(context: Context, state: WidgetState) {
+    setContentDescription(R.id.widget_play, context.getString(
+        if (state.playRequested) R.string.widget_pause else R.string.widget_play
+    ))
+    setContentDescription(R.id.widget_heart, context.getString(
+        if (state.liked) R.string.widget_unlike else R.string.widget_like
+    ))
 }

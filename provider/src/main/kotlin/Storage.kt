@@ -86,8 +86,11 @@ object Storage {
     /** Pure XML to link conversion, kept public for tests. */
     fun link(xml: ByteArray): String {
         val factory = DocumentBuilderFactory.newInstance()
-        runCatching {
+        try {
             factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        } catch (_: javax.xml.parsers.ParserConfigurationException) {
+            // Some Android XML implementations do not support this feature.
+            require(!xml.decodeToString().contains("<!DOCTYPE", ignoreCase = true))
         }
         val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(xml))
         fun text(name: String) =

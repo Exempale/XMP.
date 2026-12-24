@@ -122,8 +122,8 @@ fun DiscoveryScreen(
                 val match =
                     library
                         .firstOrNull {
-                            it.track.source == albumSource && it.track.album == album?.title &&
-                                it.track.artist == album?.artist &&
+                            it.track.source == albumSource && it.track.album == album.title &&
+                                it.track.artist == album.artist &&
                                 it.track.remote != null
                         }
                         ?.track
@@ -131,7 +131,7 @@ fun DiscoveryScreen(
                     val service = vm.repo.searchProvider(match.source)
                     val release =
                         service.details(listOf(requireNotNull(match.remote))).firstOrNull {
-                            it.id == match.remote && it.album.equals(album?.title, true)
+                            it.id == match.remote && it.album.equals(album.title, true)
                         }
                     release?.albumId?.let { rows = service.album(it) }
                 }
@@ -183,7 +183,7 @@ fun DiscoveryScreen(
         remember(rows, library, album) {
             if (localAlbum && rows.isEmpty())
                 library.filter {
-                    it.track.source == album?.source && it.track.album == album?.title && it.track.artist == album?.artist
+                    it.track.source == album.source && it.track.album == album.title && it.track.artist == album.artist
                 }
             else {
                 val saved =

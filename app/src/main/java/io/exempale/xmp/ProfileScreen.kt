@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.compose.material.icons.automirrored.outlined.Logout
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -210,7 +212,7 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen: () -> Unit) 
                     if (connected) {
                         OAuthSettings(vm, connected = true)
                         TextButton({ logout = true }) {
-                            Icon(Icons.Outlined.Logout, null, tint = Red)
+                            Icon(Icons.AutoMirrored.Outlined.Logout, null, tint = Red)
                             Spacer(Modifier.width(8.dp))
                             Text("Выйти из Яндекс Музыки", color = Red)
                         }
@@ -306,13 +308,11 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen: () -> Unit) 
                         remember(threshold) { mutableFloatStateOf(threshold.toFloat()) }
                     Text("Включать при заряде ≤ ${selectedThreshold.toInt()}%", color = Ink)
                     Slider(
-                        value = selectedThreshold,
+                        state = remember { SliderState(selectedThreshold, 98, 1f..100f) }.also { it.value = selectedThreshold },
                         onValueChange = { selectedThreshold = it },
                         onValueChangeFinished = {
                             vm.setting("powerSaverThreshold", selectedThreshold.toInt())
                         },
-                        valueRange = 1f..100f,
-                        steps = 98,
                     )
                 }
                 val battery by PowerSaver.battery.collectAsStateWithLifecycle()
@@ -342,11 +342,9 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen: () -> Unit) 
                         Text("${level.toInt()} дБ", color = Red, fontWeight = FontWeight.Bold)
                     }
                     Slider(
-                        value = level,
+                        state = remember { SliderState(level, 17, -24f..-6f) }.also { it.value = level },
                         onValueChange = { level = it },
                         onValueChangeFinished = { vm.setting(rmsLevelKey.name, level.toInt()) },
-                        valueRange = -24f..-6f,
-                        steps = 17,
                         colors = SliderDefaults.colors(thumbColor = Red, activeTrackColor = Red),
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

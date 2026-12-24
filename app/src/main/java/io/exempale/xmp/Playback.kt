@@ -1,5 +1,9 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
+
 import android.media.audiofx.Equalizer
 import android.net.Uri
 import androidx.media3.common.*
@@ -53,7 +57,7 @@ fun Song.item() =
     MediaItem.Builder()
         .setMediaId(track.id)
         .setUri(
-            if (path?.startsWith("content://") == true) Uri.parse(path)
+            if (path?.startsWith("content://") == true) path.toUri()
             else Uri.fromFile(File(requireNotNull(path)))
         )
         .setMediaMetadata(
@@ -64,7 +68,7 @@ fun Song.item() =
                 .setAlbumTitle(track.album)
                 .setArtworkUri(
                     track.art?.let {
-                        if (it.startsWith("/")) Uri.fromFile(File(it)) else Uri.parse(it)
+                        if (it.startsWith("/")) Uri.fromFile(File(it)) else it.toUri()
                     }
                 )
                 .build()
@@ -144,7 +148,7 @@ suspend fun streamItem(
             .setArtist(r.artist)
             .setGenre(r.genre)
             .setAlbumTitle(r.album)
-            .setArtworkUri(r.cover?.let { if (it.startsWith("/")) Uri.fromFile(File(it)) else Uri.parse(it) })
+            .setArtworkUri(r.cover?.let { if (it.startsWith("/")) Uri.fromFile(File(it)) else it.toUri() })
             .build()
     return MediaItem.Builder()
         .setMediaId(requireNotNull(trackKey(r.source, r.id)))
@@ -528,8 +532,11 @@ class Playback : MediaLibraryService(), Player.Listener {
                     .forEach { uri ->
                         ensureActive()
                         val spec = DataSpec.Builder().setUri(uri).setLength(768L * 1024).build()
-                        runCatching {
+                        try {
                             CacheWriter(cacheFactory.createDataSource(), spec, null, null).cache()
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            android.util.Log.w("XMP.Playback", "Audio prefetch failed: " + e.javaClass.simpleName)
                         }
                     }
             }
@@ -816,7 +823,11 @@ class Playback : MediaLibraryService(), Player.Listener {
                         player.setAudioAttributes(AudioAttributes.DEFAULT, true)
                         player.addListener(this@Playback)
                         session.setPlayer(player)
-                        runCatching { eq?.release() }
+                        try {
+                            eq?.release()
+                        } catch (e: RuntimeException) {
+                            android.util.Log.w("XMP.Playback", "Equalizer release failed", e)
+                        }
                         eq = null
                         if (selectedPreset >= 0 && presets().isNotEmpty()) preset(selectedPreset)
                         onMediaItemTransition(upcoming, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
@@ -842,7 +853,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
                 if (!session.isMediaNotificationController(controller) && !controller.isTrusted)
                     return super.onConnect(session, controller)
-                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                     .setAvailableSessionCommands(
                         MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                             .buildUpon().add(likeCommand).build()
@@ -1301,7 +1312,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                         enqueuePriority(repo, added)
                     } else if (key.startsWith("device-")) {
                         val source = songs.find { it.track.id == key }?.path ?: return@launch
-                        repo.import(listOf(Uri.parse(source)), false, "♥") {}
+                        repo.import(listOf(source.toUri()), false, "♥") {}
                     } else if (key == LIVE_ID) {
                         val song = radioSong ?: return@launch
                         val matches = repo.dao.songs().first().filter { song.matches(it.track.title, it.track.artist) }
@@ -1511,22 +1522,20 @@ class Playback : MediaLibraryService(), Player.Listener {
                                     ?.bitmap
                             // Сохраняем обложку, чтобы виджет показывал её даже после смерти процесса.
                             widgetCover?.let { bmp ->
-                                runCatching {
+                                try {
                                     java.io.File(filesDir, "widget_cover.png")
                                         .outputStream()
                                         .use { out ->
-                                            android.graphics.Bitmap.createScaledBitmap(
-                                                bmp,
-                                                256,
-                                                256,
-                                                true,
-                                            )
+                                            bmp.scale(256, 256, filter = true)
                                                 .compress(
                                                     android.graphics.Bitmap.CompressFormat.PNG,
                                                     85,
                                                     out,
                                                 )
                                         }
+                                } catch (e: Exception) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
+                                    android.util.Log.w("XMP.Playback", "Widget artwork unavailable: " + e.javaClass.simpleName)
                                 }
                             }
                             updateWidgets()
@@ -1555,7 +1564,7 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     private fun savePodcast(id: String?, position: Long) {
         if (id?.startsWith("stream-podcast-") == true)
-            getSharedPreferences("podcast_positions", 0).edit().putLong(id, position.coerceAtLeast(0L)).apply()
+            getSharedPreferences("podcast_positions", 0).edit { putLong(id, position.coerceAtLeast(0L)) }
     }
 
     override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -1576,26 +1585,25 @@ class Playback : MediaLibraryService(), Player.Listener {
         val current =
             player.currentMediaItem
                 ?: run {
-                    prefs.edit().clear().apply()
+                    prefs.edit { clear() }
                     return
                 }
-        prefs
-            .edit()
-            .putString("ids", cachedQueue)
-            .putBoolean("wave", wave)
-            .putInt("mix", mix)
-            .putString("waveArtistId", waveArtist?.id)
-            .putString("waveArtistName", waveArtist?.name)
-            .putStringSet("verifiedArtistLocalIds", verifiedArtistLocalIds)
-            .putString(
+        prefs.edit {
+            putString("ids", cachedQueue)
+            putBoolean("wave", wave)
+            putInt("mix", mix)
+            putString("waveArtistId", waveArtist?.id)
+            putString("waveArtistName", waveArtist?.name)
+            putStringSet("verifiedArtistLocalIds", verifiedArtistLocalIds)
+            putString(
                 "profile",
                 activeProfile?.let {
                     kotlinx.serialization.json.Json.encodeToString(Profile.serializer(), it)
                 },
             )
-            .putString("id", current.mediaId)
-            .putLong("pos", player.currentPosition)
-            .apply()
+            putString("id", current.mediaId)
+            putLong("pos", player.currentPosition)
+        }
     }
 
     private fun begin() {
@@ -1785,9 +1793,12 @@ class Playback : MediaLibraryService(), Player.Listener {
         save()
         checkpoint(finish = true)
         writes.close()
-        runCatching {
+        try {
             player.pause()
             updateWidgets(force = true)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("XMP.Playback", "Final widget update failed: " + e.javaClass.simpleName)
         }
         Audio.engine = null
         scope.cancel()

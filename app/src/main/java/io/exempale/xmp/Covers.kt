@@ -86,7 +86,7 @@ class Covers(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 val temp = File.createTempFile("cover", ".tmp", repo.dir)
                 val con = url.openConnection() as HttpsURLConnection
                 try {
-                    check(repo.dir.usableSpace > 16777216)
+                    check(repo.dir.availableBytesNow() > 16777216)
                     con.connectTimeout = 8000
                     con.readTimeout = 8000
                     // Аватары Яндекса отвечают редиректом на CDN — без перехода 200 не бывает.
@@ -118,7 +118,7 @@ class Covers(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     check(temp.renameTo(dest))
                     repo.db.withTransaction {
                         val current = dao.find(t.id)
-                        if (current?.art == t.art && current != null)
+                        if (current != null && current.art == t.art)
                             dao.put(current.copy(art = dest.path))
                     }
                 } catch (e: Exception) {

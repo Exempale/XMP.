@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.core.net.toUri
+
 import android.content.Context
 import android.media.*
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -142,7 +144,7 @@ class Measure(val rate: Int) {
 suspend fun decode(context:Context,id: String, path: String): TrackAudioFeatures {
     val ex = MediaExtractor()
     try {
-        if(path.startsWith("content:")) ex.setDataSource(context,android.net.Uri.parse(path),null)
+        if(path.startsWith("content:")) ex.setDataSource(context,path.toUri(),null)
         else ex.setDataSource(path)
         val i =
             (0 until ex.trackCount).first {

@@ -1,12 +1,19 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
+
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -73,7 +80,11 @@ fun Model.toggleSong(s: Song) {
     val t = s.track
     when {
         t.remote != null && songs.value.none { it.track.id == t.id } -> collectRemote(t.asRemote())
-        t.id.startsWith("device-") -> load(listOf(android.net.Uri.parse(s.path)), false, "♥")
+        t.id.startsWith("device-") -> {
+            val path = s.path
+            if (path.isNullOrBlank()) notice.value = "Файл трека недоступен"
+            else load(listOf(path.toUri()), false, "♥")
+        }
         else ->
             task {
                 repo.like(t)
@@ -150,7 +161,8 @@ private fun SearchLogo() {    val glyphs = remember {
 
 @Composable
 fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) -> Unit) {
-    var q by remember { mutableStateOf("") }
+    val queryField = rememberTextFieldState()
+    val q = queryField.text.toString()
     var tab by remember { mutableIntStateOf(0) }
     val path = remember { mutableStateListOf<Performer>() }
     var album by remember { mutableStateOf<Album?>(null) }
@@ -167,13 +179,14 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
     val lists by vm.lists.collectAsStateWithLifecycle()
     val links by vm.links.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
+    LaunchedEffect(q) { if (q.isNotEmpty()) browse = "" }
     val term = q.trim()
     val link = term.startsWith("https://", true)
     val home = term.isBlank() && browse.isEmpty()
     val authorized = vm.c.getSharedPreferences("private", 0).contains("auth")
     fun save(items: List<String>) {
         recent = items.take(10)
-        prefs.edit().putString("recent", recent.joinToString("\n")).apply()
+        prefs.edit { putString("recent", recent.joinToString("\n")) }
     }
     fun commit() {
         focus.clearFocus()
@@ -181,7 +194,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
             save(listOf(term) + recent.filterNot { it.equals(term, true) })
     }
     fun reset() {
-        q = ""
+        queryField.setTextAndPlaceCursorAtEnd("")
         browse = ""
         tab = 0
         focus.clearFocus()
@@ -248,7 +261,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
     val state = rememberLazyListState()
     LaunchedEffect(term, browse, tab, source) { state.scrollToItem(0) }
     fun choose(value: String) {
-        q = value
+        queryField.setTextAndPlaceCursorAtEnd(value)
         browse = ""
         tab = 0
         focus.clearFocus()
@@ -288,25 +301,21 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                 }
             }
         Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!home) Btn(Icons.Outlined.ArrowBack, "Назад") { reset() }
+            if (!home) Btn(Icons.AutoMirrored.Outlined.ArrowBack, "Назад") { reset() }
             Row(
                 Modifier.weight(1f).height(52.dp).pane(19).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Outlined.Search, null, Modifier.size(21.dp), Ink)
                 BasicTextField(
-                    q,
-                    {
-                        q = it
-                        browse = ""
-                    },
-                    Modifier.weight(1f).padding(horizontal = 9.dp),
-                    singleLine = true,
+                    state = queryField,
+                    modifier = Modifier.weight(1f).padding(horizontal = 9.dp),
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 15.sp),
                     cursorBrush = SolidColor(Red),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { commit() }),
-                    decorationBox = { inner ->
+                    onKeyboardAction = { commit() },
+                    decorator = { inner ->
                         if (q.isEmpty())
                             Text(
                                 browse.ifEmpty { "Трек, артист, альбом или ссылка" },
@@ -559,7 +568,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                     items(playlists) { list ->
                         TextButton({
                             commit()
-                            q = ""
+                            queryField.setTextAndPlaceCursorAtEnd("")
                             browse = list.name
                             tab = 1
                         }) {

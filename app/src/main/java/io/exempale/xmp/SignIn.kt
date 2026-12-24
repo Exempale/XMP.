@@ -15,7 +15,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -87,7 +89,7 @@ fun SignIn(vm: Model) {
 fun OAuthSettings(vm: Model, connected: Boolean = false) {
     val auth by vm.auth.collectAsStateWithLifecycle()
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var token by remember { mutableStateOf("") }
+    val token = remember { TextFieldState() }
     Column(
         Modifier.fillMaxWidth().pane(15).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -113,20 +115,18 @@ fun OAuthSettings(vm: Model, connected: Boolean = false) {
                 fontSize = 12.sp,
                 color = Ink,
             )
-            OutlinedTextField(
-                value = token,
-                onValueChange = { token = it },
+            OutlinedSecureTextField(
+                state = token,
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("OAuth-токен") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                textObfuscationMode = TextObfuscationMode.Hidden,
             )
             Button(
                 onClick = {
-                    vm.login(token.trim())
-                    token = ""
+                    vm.login(token.text.toString().trim())
+                    token.clearText()
                 },
-                enabled = token.isNotBlank() && !auth.endsWith("…"),
+                enabled = token.text.isNotBlank() && !auth.endsWith("…"),
                 modifier = Modifier.fillMaxWidth(),
                 colors =
                     ButtonDefaults.buttonColors(containerColor = Ruby, contentColor = Color.White),

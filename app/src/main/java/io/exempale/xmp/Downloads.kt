@@ -261,7 +261,7 @@ class PodcastFetch(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     val total = con.contentLengthLong
                     require(
                         total <= 536870912 &&
-                            dir.usableSpace > maxOf(total, 0L) * 2 + 33554432
+                            dir.availableBytesNow() > maxOf(total, 0L) * 2 + 33554432
                     )
                     var last = 0L
                     con.inputStream.use { input ->
@@ -277,7 +277,7 @@ class PodcastFetch(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                                     val bytes = part.length()
                                     require(
                                         bytes <= 536870912 &&
-                                            dir.usableSpace > bytes + 16777216
+                                            dir.availableBytesNow() > bytes + 16777216
                                     )
                                     if (
                                         dao.progress(
@@ -378,7 +378,7 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                             throw e
                         }
                     } else size
-                    require(total <= 1073741824 && dir.usableSpace > maxOf(0, total) * 2 + 33554432)
+                    require(total <= 1073741824 && dir.availableBytesNow() > maxOf(0, total) * 2 + 33554432)
                     if (!append) {
                         part.delete()
                         validator.delete()
@@ -399,7 +399,7 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                                     checkNetwork()
                                     val bytes = part.length()
                                     require(
-                                        bytes <= 1073741824 && dir.usableSpace > bytes + 16777216
+                                        bytes <= 1073741824 && dir.availableBytesNow() > bytes + 16777216
                                     )
                                     if (
                                         dao.progress(
@@ -754,7 +754,7 @@ private suspend fun pull(
             require(status == 200) { "HTTP $status" }
             val total = c.contentLengthLong
             val dir = requireNotNull(part.parentFile)
-            require(total <= 536870912 && dir.usableSpace > maxOf(total, 0L) + 67108864)
+            require(total <= 536870912 && dir.availableBytesNow() > maxOf(total, 0L) + 67108864)
             var read = 0L
             c.inputStream.use { input ->
                 FileOutputStream(part, false).use { output ->
@@ -767,7 +767,7 @@ private suspend fun pull(
                         output.write(buf, 0, n)
                         read += n
                         if (android.os.SystemClock.elapsedRealtime() - last > 500) {
-                            require(read <= 536870912 && dir.usableSpace > read + 33554432)
+                            require(read <= 536870912 && dir.availableBytesNow() > read + 33554432)
                             onChunk(read, total)
                             last = android.os.SystemClock.elapsedRealtime()
                         }

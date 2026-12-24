@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+
 import android.content.Context
 import android.security.keystore.*
 import android.util.Base64
@@ -31,22 +33,19 @@ class Vault(context: Context, private val slot: String = "auth") {
     fun save(s: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        check(
-            prefs
-                .edit()
-                .putString(
-                    slot,
-                    Base64.encodeToString(
-                        cipher.iv + cipher.doFinal(s.toByteArray()),
-                        Base64.NO_WRAP,
-                    ),
-                )
-                .commit()
-        )
+        val encoded = Base64.encodeToString(cipher.iv + cipher.doFinal(s.toByteArray()), Base64.NO_WRAP)
+        // The caller must know if persistence failed before confirming sign-in.
+        check(storeEncryptedValue(encoded)) { "Не удалось сохранить аккаунт" }
+    }
+
+    // SharedPreferences.edit(commit = true) returns Unit and loses the disk write result.
+    @android.annotation.SuppressLint("UseKtx")
+    private fun storeEncryptedValue(encoded: String): Boolean {
+        return prefs.edit().putString(slot, encoded).commit()
     }
 
     fun clear() {
-        prefs.edit().remove(slot).apply()
+        prefs.edit { remove(slot) }
     }
 
     fun read(): String? {

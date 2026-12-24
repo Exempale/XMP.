@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+
 import androidx.activity.compose.*
 import androidx.room.withTransaction
 import kotlinx.coroutines.withContext
@@ -115,7 +117,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
         if (finding) {
             LaunchedEffect(Unit) { requester.requestFocus() }
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Btn(Icons.Outlined.KeyboardArrowLeft, "К медиатеке", action = ::closeSearch)
+                Btn(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "К медиатеке", action = ::closeSearch)
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },

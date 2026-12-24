@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+
 import androidx.compose.material3.*
 import androidx.compose.ui.graphics.Color
 import dagger.hilt.android.HiltAndroidApp
@@ -18,7 +20,7 @@ class Xmp : android.app.Application() {
         if (!legacy.getBoolean("deliveryRemoved", false)) {
             androidx.work.WorkManager.getInstance(this).cancelUniqueWork("telegram-delivery")
             Vault(this, "telegram-session").clear()
-            legacy.edit().clear().putBoolean("deliveryRemoved", true).apply()
+            legacy.edit { clear().putBoolean("deliveryRemoved", true) }
         }
         // Previous releases could store a token supplied at build time. Its origin was not
         // recorded.
@@ -26,12 +28,11 @@ class Xmp : android.app.Application() {
         // UID.
         val preferences = getSharedPreferences("private", 0)
         if (!preferences.getBoolean("explicitLoginV1", false)) {
-            preferences
-                .edit()
-                .putBoolean("loginPromptRequired", preferences.contains("auth"))
-                .remove("auth")
-                .putBoolean("explicitLoginV1", true)
-                .commit()
+            preferences.edit {
+                putBoolean("loginPromptRequired", preferences.contains("auth"))
+                remove("auth")
+                putBoolean("explicitLoginV1", true)
+            }
         }
     }
 }

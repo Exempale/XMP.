@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.room.withTransaction
@@ -10,6 +12,14 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.*
+
+// A provider may return HTTP 200 with a truncated collection and no total.
+internal fun guardSnapshot(previous: Collection<String>, incoming: Set<String>) {
+    if (previous.isEmpty()) return
+    val missing = previous.count { it !in incoming }
+    if (incoming.isEmpty() || missing >= 10 || (missing >= 2 && missing * 4 >= previous.size))
+        throw ProviderException("Сервис вернул слишком мало прежних треков. Удаление приостановлено.")
+}
 
 fun confirmed(sent: List<PendingSyncAction>, ids: Set<String>) =
     sent.filter { it.liked == (it.remote in ids) }
@@ -187,7 +197,9 @@ suspend fun Repository.syncPlaylist(api: MusicProvider, uid: String, source: Str
             merge(row, dao.byRemote(row.id, source)?.liked ?: false)
         }
         val ids = tracks.map { it.id }.toSet()
-        for (old in dao.ordered(title)) if (old.id !in ids) dao.removeFrom(title, old.id)
+        val previous = dao.ordered(title)
+        guardSnapshot(previous.map { it.id }, ids)
+        for (old in previous) if (old.id !in ids) dao.removeFrom(title, old.id)
         tracks.forEachIndexed { index, track ->
             dao.link(PlaylistTrack(title, track.id, index.toLong()))
         }
@@ -240,7 +252,7 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         val previous = account.getString(accountKey, null)
         if (previous != null && previous != uid)
             throw LoginFailure("Аккаунт изменился. Подключите прежний аккаунт.")
-        if (previous == null) account.edit().putString(accountKey, uid).apply()
+        if (previous == null) account.edit { putString(accountKey, uid) }
 
         val sent = dao.pending().filter { parseSyncKey(it.remote).first == source }
         // Confirm only against the fresh remote snapshot, keeping any newer local changes.
@@ -268,6 +280,7 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         for (batch in targets.chunked(50)) {
             if (source !in connectedSyncSources(applicationContext)) return
             val rows = api.details(batch).filter { it.id in batch && it.source == source }.distinctBy { it.id }
+            if (source !in connectedSyncSources(applicationContext)) return
             repo.db.withTransaction {
                 for (row in rows) {
                     val prior = dao.byRemote(row.id, source)
@@ -281,6 +294,7 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             dao.state(SyncState("sync", Sources.title(source) + " · $count из ${targets.size}"))
         }
         if (source !in connectedSyncSources(applicationContext)) return
+        if (count < targets.size) throw ProviderException("Часть треков недоступна")
         val cleanup = repo.context.settings.data.first()[booleanPreferencesKey("removeUnliked")] == true
         val acknowledged = confirmedForSource(source, sent, ids)
         val removals = acknowledged.filterNot { it.liked }.map { parseSyncKey(it.remote).second }.toSet()
@@ -288,7 +302,13 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         repo.db.withTransaction {
             for (action in acknowledged) dao.clearIfUnchanged(action.remote, action.stamp, action.liked)
             val dirty = dao.pending().map { it.remote }.toSet()
-            for (song in dao.songs().first()) {
+            val songs = dao.songs().first()
+            val previousLikes = songs.mapNotNull { song ->
+                val t = song.track
+                t.remote?.takeIf { t.source == source && t.liked && syncKey(source, it) !in dirty }
+            }
+            guardSnapshot(previousLikes, ids)
+            for (song in songs) {
                 val t = song.track
                 val remote = t.remote ?: continue
                 if (t.source != source || syncKey(source, remote) in dirty) continue
@@ -317,7 +337,7 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         if (inputData.getBoolean("force", false) || now - playlistLast > 86400000) {
             val refs = api.playlists(uid)
             for (ref in refs) {
-                if (source !in connectedSyncSources(applicationContext)) break
+                if (source !in connectedSyncSources(applicationContext)) return
                 // The user explicitly imports individual playlists; keep those copies up to date.
                 if (dao.pref("playlist:$source:${ref.kind}") != null) repo.syncPlaylist(api, uid, source, ref)
             }
@@ -325,6 +345,5 @@ class Sync(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         }
         if (dao.pending().any { parseSyncKey(it.remote).first == source })
             throw writeError ?: ProviderException("Ожидание подтверждения изменений")
-        if (count < targets.size) throw ProviderException("Часть треков недоступна")
     }
 }

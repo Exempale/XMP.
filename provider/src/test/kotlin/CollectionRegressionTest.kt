@@ -22,7 +22,7 @@ class CollectionRegressionTest {
     private fun spotify(vararg replies: String) = Spotify("", mock(*replies)) { "fixture" }
     private fun soundcloud(vararg replies: String) = Soundcloud("", null, mock(*replies)) { "fixture" }
 
-    private suspend fun expectIncomplete(block: suspend () -> Any) {
+    private suspend fun expectIncomplete(block: suspend () -> Unit) {
         try {
             block()
             fail("Incomplete snapshot was accepted")

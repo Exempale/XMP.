@@ -430,7 +430,7 @@ class Repository @Inject constructor(@ApplicationContext val context: Context) {
                 val temp = File.createTempFile("xmp", ".part", dir)
                 try {
                     val digest = MessageDigest.getInstance("SHA-256")
-                    require(dir.usableSpace > doc.length() + 16777216)
+                    require(dir.availableBytesNow() > doc.length() + 16777216)
                     DigestInputStream(
                             requireNotNull(context.contentResolver.openInputStream(doc.uri)),
                             digest,

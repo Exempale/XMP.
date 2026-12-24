@@ -199,6 +199,7 @@ fun Home(
             modifier = Modifier.padding(bottom = 22.dp),
         )
         val state = rememberLazyListState()
+        val activePage by remember(state) { derivedStateOf { if (state.firstVisibleItemIndex >= 2) 1 else 0 } }
         val names =
             listOf(
                 "Настроить\nволну",
@@ -264,7 +265,7 @@ fun Home(
                 Box(
                     Modifier.size(7.dp)
                         .background(
-                            if (it == if (state.firstVisibleItemIndex >= 2) 1 else 0) Color.White
+                            if (it == activePage) Color.White
                             else Line,
                             CircleShape,
                         )
@@ -364,7 +365,7 @@ fun Scrub(value: Float, change: (Float) -> Unit, enabled: Boolean = true, finish
         Bar(value)
         Box {
             Slider(
-                value,
+                remember { SliderState(value, 0, 0f..1f) }.also { it.value = value },
                 change,
                 Modifier.fillMaxWidth().height(32.dp).alpha(0f),
                 enabled = enabled,

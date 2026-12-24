@@ -1,5 +1,8 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
+
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.setContent
@@ -14,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -66,9 +68,10 @@ class BrowserLogin : ComponentActivity() {
             if (tokens?.accessToken.isNullOrBlank() || failure != null) {
                 retry(oauthProblem(failure))
             } else {
-                prefs.edit().putString(source, response.request.clientId).apply {
+                prefs.edit {
+                    putString(source, response.request.clientId)
                     if (!spotify) putString("endpoint", response.request.configuration.tokenEndpoint.toString())
-                }.apply()
+                }
                 val state = AuthState(response, tokens, null)
                 setResult(Activity.RESULT_OK, Intent().putExtra("service", source)
                     .putExtra("payload", PREFIX + state.jsonSerializeString()))
@@ -158,7 +161,7 @@ class BrowserLogin : ComponentActivity() {
         try {
             val tab = CustomTabsIntent.Builder().setShowTitle(true).build()
             tab.intent.setPackage(client.browserDescriptor?.packageName ?: throw ActivityNotFoundException())
-            tab.launchUrl(this, Uri.parse(url))
+            tab.launchUrl(this, url.toUri())
         } catch (_: ActivityNotFoundException) {
             retry("Установите или включите браузер для входа.")
         }
@@ -167,8 +170,8 @@ class BrowserLogin : ComponentActivity() {
     private fun start(id: String, endpoint: String) {
         if (busy || !validOAuthSettings(id, endpoint)) return
         val authorize = if (spotify) "https://accounts.spotify.com/authorize" else "https://secure.soundcloud.com/authorize"
-        val config = AuthorizationServiceConfiguration(Uri.parse(authorize), Uri.parse(endpoint))
-        val req = AuthorizationRequest.Builder(config, id, ResponseTypeValues.CODE, Uri.parse(redirect))
+        val config = AuthorizationServiceConfiguration(authorize.toUri(), endpoint.toUri())
+        val req = AuthorizationRequest.Builder(config, id, ResponseTypeValues.CODE, redirect.toUri())
             .setNonce(null)
         if (spotify) req.setScopes(
             "user-read-private", "user-library-read", "user-library-modify", "playlist-read-private",

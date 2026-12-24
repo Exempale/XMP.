@@ -1,5 +1,8 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
+
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -26,9 +29,9 @@ class TelegramLogin(context: Context) {
         val nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(
             ByteArray(24).also { SecureRandom().nextBytes(it) }
         )
-        prefs.edit().putString("nonce", nonce).putLong("issued", System.currentTimeMillis() / 1000).apply()
+        prefs.edit { putString("nonce", nonce).putLong("issued", System.currentTimeMillis() / 1000) }
         state.value = TelegramState(pending = true)
-        return Uri.parse("https://t.me/XMP_robot?start=login_$nonce")
+        return "https://t.me/XMP_robot?start=login_$nonce".toUri()
     }
 
     fun confirm(context: Context, manual: Boolean = false) {
@@ -47,12 +50,12 @@ class TelegramLogin(context: Context) {
             state.value = TelegramState(pending = true, message = "Подтверждение устарело или относится к другому входу")
             return
         }
-        prefs.edit().clear().putLong("id", account.id).putString("name", account.name).apply()
+        prefs.edit { clear().putLong("id", account.id).putString("name", account.name) }
         state.value = TelegramState(account.name)
     }
 
     fun clear() {
-        prefs.edit().clear().apply()
+        prefs.edit { clear() }
         state.value = TelegramState()
     }
 }

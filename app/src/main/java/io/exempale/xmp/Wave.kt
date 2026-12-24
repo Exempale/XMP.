@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -103,7 +105,7 @@ fun Tune(
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Box(Modifier.fillMaxWidth().height(70.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.align(Alignment.CenterStart)) {
-                Btn(Icons.Outlined.ArrowBack, "Назад", action = close)
+                Btn(Icons.AutoMirrored.Outlined.ArrowBack, "Назад", action = close)
             }
             Text("Настроить волну", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         }

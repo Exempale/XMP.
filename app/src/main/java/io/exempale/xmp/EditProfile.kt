@@ -1,7 +1,8 @@
 package io.exempale.xmp
 
+import androidx.core.net.toUri
+
 import android.graphics.Bitmap
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -40,7 +41,7 @@ fun ProfileImage(path: String?, size: Int, click: () -> Unit) {
         Icon(Icons.Outlined.Person, null, tint = Red, modifier = Modifier.fillMaxSize(.5f))
         if (path != null)
             AsyncImage(
-                if (path.startsWith("content:")) Uri.parse(path) else File(path),
+                if (path.startsWith("content:")) path.toUri() else File(path),
                 "Фото профиля",
                 Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
@@ -54,7 +55,7 @@ suspend fun Model.copyPhoto(photo: String?, directory: String): String? {
     if (photo?.startsWith("content:") == true) {
         val request =
             ImageRequest.Builder(c)
-                .data(Uri.parse(photo))
+                .data(photo.toUri())
                 .size(640, 640)
                 .allowHardware(false)
                 .build()

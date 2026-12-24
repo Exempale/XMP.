@@ -1,5 +1,8 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
+
 
 import android.content.*
 import android.net.*
@@ -17,6 +20,12 @@ import kotlinx.coroutines.flow.*
 import kotlinx.serialization.*
 import kotlinx.serialization.json.Json
 
+internal fun Results.mergePage(previous: Results?): Results = Results(
+    songs = (previous?.songs.orEmpty() + songs).distinctBy { it.source to it.id },
+    artists = (previous?.artists.orEmpty() + artists).distinctBy { it.source to (it.id ?: it) },
+    albums = (previous?.albums.orEmpty() + albums).distinctBy { it.source to (it.id ?: it) },
+)
+
 @HiltViewModel
 class Model @Inject constructor(val repo: Repository) : ViewModel() {
     val results =
@@ -30,7 +39,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     fun dismissLogin() = task {
         c.settings.edit { it[booleanPreferencesKey("onboardSkip")] = true }
-        c.getSharedPreferences("private", 0).edit().remove("loginPromptRequired").apply()
+        c.getSharedPreferences("private", 0).edit { remove("loginPromptRequired") }
         promptRequired.value = false
     }
 
@@ -69,9 +78,9 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                     val prefs = c.getSharedPreferences("account", 0)
                     if (prefs.getString("uid", uid) != uid)
                         throw LoginFailure("Локальная библиотека связана с другим аккаунтом.")
-                    prefs.edit().putString("uid", uid).putBoolean("playOnly",!syncAllowed).apply()
+                    prefs.edit { putString("uid", uid).putBoolean("playOnly", !syncAllowed) }
                     Vault(c).save(token)
-                    c.getSharedPreferences("private", 0).edit().remove("loginPromptRequired").apply()
+                    c.getSharedPreferences("private", 0).edit { remove("loginPromptRequired") }
                     promptRequired.value = false
                     sessionConnected.value = true
                     dao.state(SyncState("sync", if(syncAllowed) "Аккаунт подключён" else "Доступно воспроизведение без синхронизации"))
@@ -152,9 +161,9 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             ensureActive()
             if (service == Sources.SPOTIFY) SpotifyBridge.audio?.disconnect()
             synchronized(Vault::class.java) { Vault(c, service).save(payload.trim()) }
-            account.edit().putString("uid:$service", uid).apply()
+            account.edit { putString("uid:$service", uid) }
             dao.state(SyncState("sync:$service", "Подключено"))
-            privatePrefs().edit().putBoolean("svc-$service", true).apply()
+            privatePrefs().edit { putBoolean("svc-$service", true) }
             resetProvider(service)
             refreshServices()
         }
@@ -174,10 +183,10 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         if (playlistSource.value == service) playlists.value = emptyList()
         withContext(Dispatchers.IO) {
             synchronized(Vault::class.java) { Vault(c, service).clear() }
-            privatePrefs().edit().putBoolean("svc-$service", false).apply()
+            privatePrefs().edit { putBoolean("svc-$service", false) }
             if (service == Sources.SPOTIFY) {
                 SpotifyBridge.audio?.disconnect()
-                privatePrefs().edit().remove("spPremium").remove("spOfferDismissed").apply()
+                privatePrefs().edit { remove("spPremium").remove("spOfferDismissed") }
                 spotifyPremium.value = null
                 spotifyOffer.value = false
             }
@@ -195,7 +204,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     fun dismissSpotifyOffer() = task {
         spotifyOffer.value = false
-        privatePrefs().edit().putBoolean("spOfferDismissed", true).apply()
+        privatePrefs().edit { putBoolean("spOfferDismissed", true) }
     }
 
     private var premiumJob: Job? = null
@@ -209,7 +218,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             }
             if (Sources.SPOTIFY !in services.value) return@task
             spotifyPremium.value = premium
-            privatePrefs().edit().putString("spPremium", premium?.toString() ?: "unknown").apply()
+            privatePrefs().edit { putString("spPremium", premium?.toString() ?: "unknown") }
             spotifyOffer.value = premium == false && !privatePrefs().getBoolean("spOfferDismissed", false)
         }
     }
@@ -317,13 +326,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 val r = repo.searchProvider(src).search(text, index)
                 currentCoroutineContext().ensureActive()
                 if (src != searchSource.value) return@task
-                results.value =
-                    if (index == 0) r
-                    else r.copy(
-                        songs = (results.value.songs + r.songs).distinctBy { it.id },
-                        albums = (results.value.albums + r.albums).distinctBy { it.id },
-                        artists = (results.value.artists + r.artists).distinct()
-                    )
+                results.value = r.mergePage(if (index == 0) null else results.value)
                 page = index
                 query = text
                 if (results.value.songs.isEmpty()) notice.value = "Нет результатов по трекам"
@@ -542,9 +545,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     internal fun podcastRemove(ep: Episode) = task {
         withContext(Dispatchers.IO) {
-            runCatching {
-                WorkManager.getInstance(c).cancelUniqueWork("podcast-${ep.id}").result.get()
-            }
+            WorkManager.getInstance(c).cancelUniqueWork("podcast-${ep.id}").result.get()
             podcastFile(c, ep.id).delete()
             File(File(c.filesDir, "podcasts"), "${ep.id}.part").delete()
             dao.dropTask(ep.id)
@@ -557,13 +558,13 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         val meta = androidx.media3.common.MediaMetadata.Builder()
             .setTitle(episode?.name ?: "MEDVED RADIO")
             .setArtist(episode?.date ?: "Прямой эфир")
-            .setArtworkUri(episode?.art?.let { android.net.Uri.parse(it) })
+            .setArtworkUri(episode?.art?.let { it.toUri() })
             .setExtras(durationMetadata(episode?.ms ?: 0L)).build()
         val item = androidx.media3.common.MediaItem.Builder()
             .setMediaId(episode?.id ?: LIVE_ID)
             .setUri(
                 local?.let { android.net.Uri.fromFile(it) }
-                    ?: android.net.Uri.parse(episode?.url ?: LIVE_URL)
+                    ?: (episode?.url ?: LIVE_URL).toUri()
             )
             .setMediaMetadata(meta).build()
         controller.value?.repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
@@ -626,7 +627,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                     .setTitle(song.title)
                     .setArtist(song.artist)
                     .setAlbumTitle("MEDVED RADIO · Демо")
-                    .setArtworkUri(song.art?.let { Uri.parse(it) })
+                    .setArtworkUri(song.art?.let { it.toUri() })
                     .build()
             ).build()
         playMedia(listOf(item), source = "Радио")

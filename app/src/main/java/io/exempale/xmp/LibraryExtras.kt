@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.core.net.toUri
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -225,9 +227,10 @@ private fun PlaylistEditor(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (photo?.startsWith("content:") == true)
+                val preview = photo
+                if (preview?.startsWith("content:") == true)
                     AsyncImage(
-                        android.net.Uri.parse(photo),
+                        preview.toUri(),
                         null,
                         Modifier.size(112.dp).clip(RoundedCornerShape(16.dp)),
                         contentScale = ContentScale.Crop,

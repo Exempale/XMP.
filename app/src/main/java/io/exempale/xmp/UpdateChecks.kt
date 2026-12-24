@@ -1,5 +1,7 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -63,5 +65,5 @@ private fun notifyRelease(context: Context, release: Release) {
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .build()
     manager.notify(UPDATE_NOTIFICATION, notification)
-    cache.edit().putString("notifiedTag", release.tag).apply()
+    cache.edit { putString("notifiedTag", release.tag) }
 }

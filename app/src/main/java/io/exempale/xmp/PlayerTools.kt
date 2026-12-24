@@ -1,6 +1,7 @@
 package io.exempale.xmp
 
-import android.net.Uri
+import androidx.core.net.toUri
+
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
@@ -87,12 +88,16 @@ private fun loadWords(context: android.content.Context, t: Track): List<Verse> {
 }
 
 fun keepLyrics(context: android.content.Context, track: Track) {
-    runCatching { loadWords(context, track) }
+    try {
+        loadWords(context, track)
+    } catch (e: Exception) {
+        android.util.Log.w("XMP.Lyrics", "Lyrics cache unavailable: " + e.javaClass.simpleName)
+    }
 }
 
 private fun fetchWords(t: Track): List<Verse> {
     val url =
-        Uri.parse("https://lrclib.net/api/search")
+        "https://lrclib.net/api/search".toUri()
             .buildUpon()
             .appendQueryParameter("artist_name", t.artist)
             .appendQueryParameter("track_name", t.title)
@@ -163,7 +168,7 @@ fun PlayerTools(
     val engine = Audio.engine
     ModalBottomSheet(
         onDismissRequest = close,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
         containerColor = Color(0xff111113),
         contentColor = Color.White,
     ) {

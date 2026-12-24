@@ -1,9 +1,11 @@
 package io.exempale.xmp
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
+
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -94,7 +96,7 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
 
     private fun claimCheck(): Boolean = synchronized(releaseCheckLock) {
         if (retryPending() || recentlyChecked(ACTIVE_CHECK_INTERVAL)) return@synchronized false
-        cache.edit().putLong("lastAttempt", System.currentTimeMillis()).apply()
+        cache.edit { putLong("lastAttempt", System.currentTimeMillis()) }
         true
     }
 
@@ -127,7 +129,7 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
 
     private fun defer(request: HttpsURLConnection): Nothing {
         val seconds = request.getHeaderField("Retry-After")?.toLongOrNull() ?: 3600L
-        cache.edit().putLong("retryAfter", System.currentTimeMillis() + seconds.coerceIn(60, 86400) * 1000).apply()
+        cache.edit { putLong("retryAfter", System.currentTimeMillis() + seconds.coerceIn(60, 86400) * 1000) }
         throw UpdateFailure("Повторная проверка обновлений позже")
     }
 
@@ -156,7 +158,7 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
         }
 
         if (!newerTag(tag, BuildConfig.VERSION_NAME)) {
-            cache.edit().putString("tag", tag).remove("notes").remove("bytes").apply()
+            cache.edit { putString("tag", tag).remove("notes").remove("bytes") }
             return UpdateState("Установлена актуальная версия")
         }
 
@@ -180,7 +182,7 @@ class ReleaseUpdater(private val context: Context, private val scope: CoroutineS
         } finally {
             metadata.disconnect()
         }
-        cache.edit().putString("tag", tag).putString("notes", notes).putLong("bytes", bytes).apply()
+        cache.edit { putString("tag", tag).putString("notes", notes).putLong("bytes", bytes) }
         return UpdateState("Доступна версия $tag", Release(tag, notes, releaseLink(tag), bytes))
     }
 
@@ -372,7 +374,7 @@ fun UpdatePanel(vm: Model) {
                                 permission.launch(
                                     Intent(
                                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                        Uri.parse("package:" + context.packageName),
+                                        ("package:" + context.packageName).toUri(),
                                     )
                                 )
                             } catch (e: Exception) {
