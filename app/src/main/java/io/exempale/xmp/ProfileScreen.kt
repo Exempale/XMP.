@@ -29,7 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.exempale.provider.Sources
 
 @Composable
-fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
+fun Settings(vm: Model, status: String, all: List<Song>, statsOpen: () -> Unit) {
     var editProfile by rememberSaveable { mutableStateOf(false) }
     val config by vm.config.collectAsStateWithLifecycle()
     val states by remember { vm.dao.states() }.collectAsStateWithLifecycle(emptyList())
@@ -83,10 +83,15 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ProfileImage(config[avatarKey],53) { editProfile = true }
+                ProfileImage(config[avatarKey], 53) { editProfile = true }
                 Column(Modifier.weight(1f).clickable { editProfile = true }) {
-                    Text(config[displayNameKey].orEmpty().ifBlank { "Мой профиль" },
-                        fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines=1, overflow=TextOverflow.Ellipsis)
+                    Text(
+                        config[displayNameKey].orEmpty().ifBlank { "Мой профиль" },
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -94,7 +99,10 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                         Box(
                             Modifier.size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (anyConnected || telegram.name != null) Color(0xff64d499) else Ink)
+                                .background(
+                                    if (anyConnected || telegram.name != null) Color(0xff64d499)
+                                    else Ink
+                                )
                         )
                         Text(
                             if (anyConnected) status.ifBlank { "Подключено" }
@@ -113,7 +121,10 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                         vm.notice.value = "Запрошена синхронизация"
                     }
             }
-            if (editProfile) EditProfile(vm, config[displayNameKey].orEmpty(), config[avatarKey]) { editProfile=false }
+            if (editProfile)
+                EditProfile(vm, config[displayNameKey].orEmpty(), config[avatarKey]) {
+                    editProfile = false
+                }
             if (!connected) SignIn(vm)
             else {
                 val stamp = states.find { it.key == "last" }?.status?.toLongOrNull()
@@ -180,12 +191,21 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                     val listSource by vm.playlistSource.collectAsStateWithLifecycle()
                     Text("Плейлисты сервисов", fontWeight = FontWeight.Medium)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        itemsIndexed((if (connected) listOf(Sources.YANDEX) else emptyList()) + services.toList()) { _, source ->
-                            FilterChip(listSource == source, { vm.userLists(source) }, { Text(serviceLabel(source)) })
+                        itemsIndexed(
+                            (if (connected) listOf(Sources.YANDEX) else emptyList()) +
+                                services.toList()
+                        ) { _, source ->
+                            FilterChip(
+                                listSource == source,
+                                { vm.userLists(source) },
+                                { Text(serviceLabel(source)) },
+                            )
                         }
                     }
                     names.forEach { ref ->
-                        OutlinedButton({ vm.importList(ref, listSource) }) { Text("+  " + ref.title) }
+                        OutlinedButton({ vm.importList(ref, listSource) }) {
+                            Text("+  " + ref.title)
+                        }
                     }
                     if (connected) {
                         OAuthSettings(vm, connected = true)
@@ -198,8 +218,14 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().pane(20).padding(horizontal=14.dp)) {
-            ProfileRow(Icons.Outlined.BarChart,"Статистика","Мои итоги и история",false,statsOpen)
+        Box(Modifier.fillMaxWidth().pane(20).padding(horizontal = 14.dp)) {
+            ProfileRow(
+                Icons.Outlined.BarChart,
+                "Статистика",
+                "Мои итоги и история",
+                false,
+                statsOpen,
+            )
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             MetricCard(
@@ -221,14 +247,11 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                 "МБ музыки",
             )
         }
-        PersonalSettings(vm,config)
+        PersonalSettings(vm, config)
         UpdatePanel(vm)
         Text("Настройки", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
         Column(Modifier.fillMaxWidth().pane(20).padding(horizontal = 14.dp, vertical = 5.dp)) {
-            val active =
-                transfers.count {
-                    it.active
-                }
+            val active = transfers.count { it.active }
             ProfileRow(
                 Icons.Outlined.Download,
                 "Загрузки",
@@ -279,14 +302,17 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                 }
                 if (config[autoSaverKey] == true) {
                     val threshold = config[saverThresholdKey] ?: 20
-                    var selectedThreshold by remember(threshold) { mutableFloatStateOf(threshold.toFloat()) }
+                    var selectedThreshold by
+                        remember(threshold) { mutableFloatStateOf(threshold.toFloat()) }
                     Text("Включать при заряде ≤ ${selectedThreshold.toInt()}%", color = Ink)
                     Slider(
                         value = selectedThreshold,
                         onValueChange = { selectedThreshold = it },
-                        onValueChangeFinished = { vm.setting("powerSaverThreshold", selectedThreshold.toInt()) },
+                        onValueChangeFinished = {
+                            vm.setting("powerSaverThreshold", selectedThreshold.toInt())
+                        },
                         valueRange = 1f..100f,
-                        steps = 98
+                        steps = 98,
                     )
                 }
                 val battery by PowerSaver.battery.collectAsStateWithLifecycle()
@@ -294,19 +320,18 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen:()->Unit) {
                     if (battery.plugged) "На зарядке · энергосбережение отключено"
                     else if (PowerSaver.active(config, battery)) "Энергосбережение активно"
                     else "Энергосбережение выключено",
-                    color = Ink, fontSize = 12.sp
+                    color = Ink,
+                    fontSize = 12.sp,
                 )
                 Text(
                     "Отключает визуализацию, цвет из обложки, кроссфейд и предзагрузку. Анализ треков — на зарядке. Виджет и проверка обновлений работают реже.",
-                    color = Ink, fontSize = 12.sp,
+                    color = Ink,
+                    fontSize = 12.sp,
                 )
                 ProfileSwitch("Визуализация", config[booleanPreferencesKey("visual")] ?: true) {
                     vm.setting("visual", it)
                 }
-                ProfileSwitch(
-                    "Нормализация по RMS",
-                    config[rmsEnabledKey] ?: false,
-                ) {
+                ProfileSwitch("Нормализация по RMS", config[rmsEnabledKey] ?: false) {
                     vm.setting("norm", it)
                 }
                 if (config[rmsEnabledKey] == true) {
@@ -512,7 +537,17 @@ internal fun ProfileSwitch(label: String, checked: Boolean, change: (Boolean) ->
 // ——— Подключение музыкальных сервисов ———
 
 private fun serviceIntent(vm: Model, service: String) =
-    android.content.Intent(vm.c, if (service == Sources.YOUTUBE) ServiceAuthActivity::class.java else BrowserLogin::class.java).putExtra("service", service)
+    android.content
+        .Intent(
+            vm.c,
+            when (service) {
+                Sources.YOUTUBE -> ServiceAuthActivity::class.java
+                Sources.SPOTIFY,
+                Sources.SOUNDCLOUD -> TokenLogin::class.java
+                else -> BrowserLogin::class.java
+            },
+        )
+        .putExtra("service", service)
 
 @Composable
 internal fun ServicesPanel(vm: Model) {
@@ -522,8 +557,8 @@ internal fun ServicesPanel(vm: Model) {
     val syncStates by vm.dao.states().collectAsStateWithLifecycle(emptyList())
     fun status(source: String) = syncStates.find { it.key == "sync:$source" }?.status
     val auth =
-        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                result ->
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result
+            ->
             val service = result.data?.getStringExtra("service").orEmpty()
             val payload = result.data?.getStringExtra("payload")
             if (payload != null && service.isNotBlank()) vm.connectService(service, payload)
@@ -566,17 +601,24 @@ internal fun ServicesPanel(vm: Model) {
             { open(Sources.YOUTUBE) },
             if (ytConnected) ({ vm.disconnectService(Sources.YOUTUBE) }) else null,
         )
-        if (ytConnected) TextButton({ open(Sources.YOUTUBE) }) {
-            Text("Повторно войти в YouTube Music")
-        }
+        if (ytConnected)
+            TextButton({ open(Sources.YOUTUBE) }) { Text("Повторно войти в YouTube Music") }
     }
     if (Sources.SPOTIFY in services) {
         TextButton({ vm.checkSpotify() }) { Text("Проверить Spotify Premium") }
-        Text("Librespot встроен в XMP. Для запуска трека из кэша требуется действующая сессия Spotify.", color = Ink, fontSize = 12.sp)
+        Text(
+            "Librespot встроен в XMP. Для запуска трека из кэша требуется действующая сессия Spotify.",
+            color = Ink,
+            fontSize = 12.sp,
+        )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            itemsIndexed((if (connected) listOf(Sources.YANDEX) else emptyList()) +
-                services.filter { it != Sources.SPOTIFY }) { _, source ->
-                TextButton({ vm.transferSpotify(source) }) { Text("Перенос в " + serviceLabel(source)) }
+            itemsIndexed(
+                (if (connected) listOf(Sources.YANDEX) else emptyList()) +
+                    services.filter { it != Sources.SPOTIFY }
+            ) { _, source ->
+                TextButton({ vm.transferSpotify(source) }) {
+                    Text("Перенос в " + serviceLabel(source))
+                }
             }
         }
     }
@@ -599,8 +641,7 @@ private fun ServiceRow(
         }
         if (disconnect != null)
             TextButton(onClick = disconnect) { Text("Отключить", color = Red, fontSize = 13.sp) }
-        if (connect != null && disconnect == null)
-            Button(onClick = connect) { Text("Войти") }
+        if (connect != null && disconnect == null) Button(onClick = connect) { Text("Войти") }
     }
 }
 
@@ -611,8 +652,8 @@ private fun SpotifyOfferDialog(vm: Model) {
     val connected by vm.authenticated.collectAsStateWithLifecycle()
     var choose by rememberSaveable { mutableStateOf(false) }
     val auth =
-        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                result ->
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result
+            ->
             val payload = result.data?.getStringExtra("payload")
             if (payload != null) {
                 val service = result.data?.getStringExtra("service") ?: Sources.YOUTUBE
@@ -641,16 +682,26 @@ private fun SpotifyOfferDialog(vm: Model) {
                         } else auth.launch(serviceIntent(vm, Sources.YOUTUBE))
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Ruby),
-                ) { Text("Подключить YouTube Music") }
+                ) {
+                    Text("Подключить YouTube Music")
+                }
                 TextButton({ choose = !choose }) { Text("Выбрать другой сервис") }
                 if (choose) {
-                    if (connected) TextButton({ vm.dismissSpotifyOffer(); vm.transferSpotify(Sources.YANDEX) }) { Text("Яндекс Музыка") }
+                    if (connected)
+                        TextButton({
+                            vm.dismissSpotifyOffer()
+                            vm.transferSpotify(Sources.YANDEX)
+                        }) {
+                            Text("Яндекс Музыка")
+                        }
                     TextButton({
                         if (Sources.SOUNDCLOUD in services) {
                             vm.dismissSpotifyOffer()
                             vm.transferSpotify(Sources.SOUNDCLOUD)
                         } else auth.launch(serviceIntent(vm, Sources.SOUNDCLOUD))
-                    }) { Text("SoundCloud") }
+                    }) {
+                        Text("SoundCloud")
+                    }
                 }
                 TextButton({ vm.dismissSpotifyOffer() }) { Text("Позже") }
             }

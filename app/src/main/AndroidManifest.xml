@@ -16,6 +16,7 @@
 <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc"/>
 <activity android:name=".MusicOAuthActivity" android:exported="false" />
 <activity android:name=".BrowserLogin" android:exported="false" android:screenOrientation="locked" />
+<activity android:name=".TokenLogin" android:exported="false" android:screenOrientation="locked" android:windowSoftInputMode="adjustResize" />
 <activity android:name=".ServiceAuthActivity" android:exported="false" />
 <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
