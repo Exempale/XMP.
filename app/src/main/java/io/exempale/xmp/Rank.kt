@@ -1,6 +1,8 @@
 package io.exempale.xmp
 
+import io.exempale.provider.Remote
 import kotlin.math.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 
@@ -13,7 +15,8 @@ private fun within(s: String, n: Int?): Boolean {
 
 fun isNew(song: Song) = song.path == null && !song.track.liked && song.countPlayed == 0
 
-val Profile.onlyNew: Boolean get() = values[0] == 100 || values[8] == 0
+val Profile.onlyNew: Boolean
+    get() = values[0] == 100 || values[8] == 0
 
 private fun Profile.allowsHistory(played: Boolean) = !played || (values[7] > 0 && !onlyNew)
 
@@ -23,6 +26,146 @@ fun freshnessAllows(fresh: Boolean, p: Profile): Boolean =
         p.values[0] == 0 -> !fresh
         else -> true
     }
+
+private fun String.normal() = trim().lowercase()
+
+private fun String.credits() = split(',').map { it.normal() }.filter { it.isNotBlank() }
+
+private fun Song.recentLike(now: Long): Double {
+    if (!track.liked || track.banned) return 0.0
+    val date = track.addedAt ?: return 0.0
+    return exp(-(now - date).coerceAtLeast(0L) / (14.0 * 86_400_000))
+}
+
+// A recent save has more influence than a single play. Repeated skips reduce
+// the signal, and the log scale prevents a large discography dominating the mix.
+private class Taste(library: List<Song>, now: Long) {
+    private val artists = mutableMapOf<String, Double>()
+    private val genres = mutableMapOf<String, Double>()
+    private val favorites = mutableSetOf<String>()
+    private val energy = mutableMapOf<String, MutableList<Float>>()
+
+    init {
+        for (song in library) {
+            val t = song.track
+            if (t.banned) continue
+            val completed = (song.countPlayed - song.skips).coerceAtLeast(0)
+            val interest =
+                (if (t.liked) 1.0 + 3 * song.recentLike(now) else 0.0) +
+                    .55 * ln(1.0 + completed) +
+                    .25 * ln(1.0 + song.lists) +
+                    (if (song.path != null) .12 else 0.0) - .45 * ln(1.0 + song.skips)
+            val credits = t.artist.credits()
+            for (name in credits) {
+                if (t.liked) favorites += name
+                artists[name] = (artists[name] ?: 0.0) + interest
+                song.energy?.let { energy.getOrPut(name) { mutableListOf() }.add(it) }
+            }
+            t.genre?.normal()?.let { genres[it] = (genres[it] ?: 0.0) + interest }
+        }
+    }
+
+    fun affinity(artist: String, genre: String?, mix: Int, similarity: Int): Double {
+        val names = artist.credits()
+        val byArtist = names.maxOfOrNull { artists[it] ?: 0.0 } ?: 0.0
+        val byGenre = genres[genre?.normal()] ?: 0.0
+        val weight = similarity / 100.0
+        return weight * (1.7 * ln(1 + max(0.0, byArtist)) + .9 * ln(1 + max(0.0, byGenre))) +
+            if (mix == 2 && names.any { it in favorites }) 6.0 else 0.0
+    }
+
+    fun energyEstimate(artist: String): Double? =
+        artist.credits().firstNotNullOfOrNull { energy[it]?.average() }
+}
+
+private class WaveFilters(profile: Profile) {
+    private val raw = profile.filters
+    private val lists = raw.map { it.credits().toSet() }
+
+    fun accepts(artist: String, genre: String?, year: Int?, song: Song?): Boolean {
+        val t = song?.track
+        val style = (t?.genre ?: genre)?.normal()
+        return t?.banned != true &&
+            artist.credits().none { it in lists[4] } &&
+            artist.normal() !in lists[4] &&
+            within(raw[0], song?.bpm) &&
+            within(raw[1], t?.year ?: year) &&
+            (style == null || ((lists[2].isEmpty() || style in lists[2]) && style !in lists[3])) &&
+            (t?.language == null || lists[5].isEmpty() || t.language.normal() in lists[5]) &&
+            (t?.vocals == null || lists[6].isEmpty() || t.vocals.normal() in lists[6])
+    }
+}
+
+internal fun recommendationSeeds(
+    library: List<Song>,
+    profile: Profile,
+    offset: Int = 0,
+    now: Long = System.currentTimeMillis(),
+): List<Song> {
+    val filters = WaveFilters(profile)
+    val choices =
+        library
+            .asSequence()
+            .filter { song ->
+                val t = song.track
+                (t.liked || song.countPlayed > song.skips || (profile.own && song.path != null)) &&
+                    filters.accepts(t.artist, t.genre, t.year, song)
+            }
+            .sortedByDescending {
+                (if (it.track.liked) 3.0 else 0.0) +
+                    5 * it.recentLike(now) +
+                    ln(1.0 + (it.countPlayed - it.skips).coerceAtLeast(0)).coerceAtMost(2.0) -
+                    it.skips.toDouble() / max(1, it.countPlayed)
+            }
+            .distinctBy { it.track.artist.normal() }
+            .take(30)
+            .toList()
+    if (choices.size <= 3) return choices
+    // Keep the strongest anchor and rotate the other two on queue extensions.
+    return listOf(choices.first()) + List(2) { choices[1 + (offset + it) % (choices.size - 1)] }
+}
+
+internal fun <T> mixByFreshness(
+    ranked: List<T>,
+    profile: Profile,
+    fresh: (T) -> Boolean,
+    artist: (T) -> String,
+    previous: String? = null,
+): List<T> {
+    val share = if (profile.onlyNew) 100 else profile.values[0].coerceIn(0, 100)
+    val (new, known) = ranked.partition(fresh)
+    val diversity = profile.values[4]
+    val pool =
+        listOf(new, known).map {
+            (if (diversity >= 25) diverseArtists(it, artist, previous) else it).toMutableList()
+        }
+    val positions = intArrayOf(0, 0)
+    return buildList {
+        var last = previous?.normal()
+        while (true) {
+            val preferNew = positions[0] < ((size + 1) * share + 50) / 100
+            val group =
+                when {
+                    share > 0 &&
+                        positions[0] < new.size &&
+                        (preferNew || positions[1] == known.size) -> 0
+                    share < 100 && positions[1] < known.size -> 1
+                    else -> break
+                }
+            val candidates = pool[group]
+            val index = positions[group]++
+            if (diversity >= 25 && artist(candidates[index]).normal() == last) {
+                val end = min(candidates.size, index + 2 + diversity / 15)
+                val different =
+                    (index + 1 until end).firstOrNull { artist(candidates[it]).normal() != last }
+                if (different != null) java.util.Collections.swap(candidates, index, different)
+            }
+            val item = candidates[index]
+            add(item)
+            last = artist(item).normal()
+        }
+    }
+}
 
 fun rank(
     library: List<Song>,
@@ -34,35 +177,32 @@ fun rank(
 ): List<Song> {
     if (p.onlyNew || !p.downloaded) return emptyList()
     val v = p.values.map { it / 100.0 }
-    val f =
-        p.filters.map { s -> s.lowercase().split(",").map { it.trim() }.filter { it.isNotBlank() } }
-    val favorites = library.filter { it.track.liked }
-    val artists = favorites.map { it.track.artist }.toSet()
-    val anchor = seed ?: favorites.maxByOrNull { it.lastAt ?: 0 }
-    val taste = favorites.groupingBy { it.track.genre }.eachCount()
+    val filters = WaveFilters(p)
+    val taste = Taste(library, now)
+    val anchor =
+        seed?.takeIf { mix == 1 }
+            ?: library
+                .filter { it.track.liked && !it.track.banned }
+                .maxByOrNull { it.track.addedAt ?: 0 }
+            ?: seed
     val ranked =
         library
             .filter { s ->
                 val t = s.track
                 s.path != null &&
-                    !t.banned && p.allowsHistory(s.countPlayed > 0) &&
+                    !t.banned &&
+                    p.allowsHistory(s.countPlayed > 0) &&
                     freshnessAllows(isNew(s), p) &&
                     (t.liked ||
                         p.own ||
-                        (trackKey(t.source, t.remote) in online || t.id in online) && p.mode != "OFFLINE") &&
-                    within(p.filters[0], s.bpm) &&
-                    within(p.filters[1], t.year) &&
-                    (t.language == null || f[5].isEmpty() || t.language.lowercase() in f[5]) &&
-                    (t.vocals == null || f[6].isEmpty() || t.vocals.lowercase() in f[6]) &&
-                    t.artist.lowercase() !in f[4] &&
-                    (t.genre == null ||
-                        ((f[2].isEmpty() || t.genre.lowercase() in f[2]) &&
-                            t.genre.lowercase() !in f[3]))
+                        (trackKey(t.source, t.remote) in online || t.id in online) &&
+                            p.mode != "OFFLINE") &&
+                    filters.accepts(t.artist, t.genre, t.year, s)
             }
             .map { s ->
                 val t = s.track
                 val age = ((now - (s.lastAt ?: 0)) / 3600000.0).coerceAtLeast(0.0)
-                val fresh = if (isNew(s)) 1.0 else 0.0
+                val unheard = s.countPlayed == 0 && !t.liked
                 val similar =
                     listOfNotNull(
                             if (t.artist == anchor?.track?.artist) 1.0 else 0.0,
@@ -86,13 +226,16 @@ fun rank(
                         .coerceAtMost(1.0)
                 val score =
                     (if (t.liked) 1.0 else 0.0) +
-                        (if ((trackKey(t.source, t.remote) in online || t.id in online) && p.mode != "OFFLINE")
+                        (if (
+                            (trackKey(t.source, t.remote) in online || t.id in online) &&
+                                p.mode != "OFFLINE"
+                        )
                             if (p.mode == "ONLINE") 5.0 else 2.0
                         else 0.0) +
-                        (if (t.artist in artists && mix == 2) 5.0 else 0.0) +
+                        taste.affinity(t.artist, t.genre, mix, p.values[1]) +
                         similar * (if (mix == 1) 5.0 else 2 * v[1]) +
-                        fresh * (if (mix == 3) 5.0 else 4 * (v[0] - .5)) +
-                        ln(1.0 + (t.genre?.let { taste[it] } ?: 0)) * v[1] +
+                        (if (unheard) (if (mix == 3) 6.0 else v[0] * 2) else 0.0) +
+                        s.recentLike(now) * 2.5 * (1 - v[0] / 2) +
                         completion +
                         ln(1 + s.lists.toDouble()) * .5 - 3.0 * s.skips / max(1, s.countPlayed) +
                         ln(1 + s.countPlayed.toDouble()) * .18 -
@@ -163,59 +306,89 @@ suspend fun seedRemote(
 }
 
 fun discovery(
-    rows: List<io.exempale.provider.Remote>,
+    rows: List<Remote>,
     library: List<Song>,
     p: Profile,
     played: Set<String> = emptySet(),
     includeFrequent: Boolean = false,
-): List<io.exempale.provider.Remote> {
-    val byRemote = library.filter { it.track.remote != null }.associateBy { it.track.source to it.track.remote }
-    val favorites = library.filter {
-        !it.track.banned && (it.track.liked || (includeFrequent && it.countPlayed - it.skips >= 3))
-    }
-    val artists = favorites.map { it.track.artist }.toSet()
-    val taste = favorites.mapNotNull { it.track.genre }.groupingBy { it.lowercase() }.eachCount()
-    val excluded = p.filters[4].split(",").map { it.trim().lowercase() }.toSet()
-    val blocked = p.filters[3].split(",").map { it.trim().lowercase() }.toSet()
-    val genres = p.filters[2].split(",").map { it.trim().lowercase() }.filter { it.isNotBlank() }
+    mix: Int = 0,
+    now: Long = System.currentTimeMillis(),
+): List<Remote> {
+    if (rows.isEmpty()) return emptyList()
+    val byRemote =
+        library
+            .filter { it.track.remote != null }
+            .associateBy { it.track.source to it.track.remote }
+    val byTitle = library.groupBy { it.track.title.normal() }
+    val taste = Taste(library, now)
+    val filters = WaveFilters(p)
+    val energyTarget =
+        when (mix) {
+            4 -> 1.0
+            5 -> 0.0
+            else -> p.values[2] / 100.0
+        }
     return rows
         .distinctBy { it.source to it.id }
-        .filter { r ->
-            val saved = byRemote[r.source to r.id] ?: library.firstOrNull { matches(it.track,r.title,r.artist,r.ms) }
+        .mapNotNull { r ->
+            val copies = byTitle[r.title.normal()].orEmpty()
+            val saved =
+                byRemote[r.source to r.id]
+                    ?: copies.firstOrNull { matches(it.track, r.title, r.artist, r.ms) }
             val heard = trackKey(r.source, r.id) in played || (saved?.countPlayed ?: 0) > 0
-            saved?.track?.banned != true &&
-                (p.downloaded || saved?.path == null) &&
-                p.allowsHistory(heard) &&
-                freshnessAllows(remoteIsNew(r, library, played), p) &&
-                r.artist.lowercase() !in excluded &&
-                within(p.filters[1], r.year) &&
-                (r.genre == null ||
-                    (r.genre?.lowercase() !in blocked &&
-                        (genres.isEmpty() || r.genre?.lowercase() in genres)))
+            val fresh = !heard && (saved == null || isNew(saved)) && remoteIsNew(r, copies, played)
+            if (
+                !filters.accepts(r.artist, r.genre, r.year, saved) ||
+                    (!p.downloaded && saved?.path != null) ||
+                    !p.allowsHistory(heard) ||
+                    !freshnessAllows(fresh, p)
+            )
+                return@mapNotNull null
+            val track = saved?.track
+            val energy = saved?.energy?.toDouble() ?: taste.energyEstimate(r.artist)
+            val energyFit =
+                energy?.let { (.5 - abs(it - energyTarget)) * (if (mix in 4..5) 7 else 2) } ?: 0.0
+            val mood = track?.mood?.let { abs(it - p.values[3]) / 100.0 } ?: 0.0
+            val popular = track?.popularity?.let { abs(it - p.values[5]) / 100.0 } ?: 0.0
+            val bass = saved?.bass?.let { abs(it - p.values[6] / 100.0) } ?: 0.0
+            val age = (now - (saved?.lastAt ?: 0L)).coerceAtLeast(0) / 3600000.0
+            val score =
+                taste.affinity(r.artist, track?.genre ?: r.genre, mix, p.values[1]) +
+                    (saved?.recentLike(now) ?: 0.0) * 2 +
+                    energyFit +
+                    (if (mix == 3 && fresh) 6.0 else 0.0) +
+                    (if (includeFrequent && saved != null && saved.countPlayed - saved.skips >= 3)
+                        1.0
+                    else 0.0) +
+                    (if (fresh) p.values[0] else 100 - p.values[0]) / 30.0 -
+                    (if (heard) (100 - p.values[7]) / 25.0 else 0.0) -
+                    exp(-age / 48) * p.values[8] / 25.0 -
+                    2 * (saved?.skips ?: 0) -
+                    mood * abs(p.values[3] - 50) / 20 -
+                    popular * abs(p.values[5] - 50) / 25 -
+                    bass
+            r to score
         }
-        .sortedByDescending { r ->
-            val s = byRemote[r.source to r.id]
-            val extraFit = (s?.bass?.let { 1 - abs(it - p.values[6]/100f) } ?: .5f) * 20 +
-                (s?.track?.popularity?.let { 100 - abs(it - p.values[5]) } ?: 50) * .2 -
-                (if (trackKey(r.source, r.id) in played) (100-p.values[7])*.35 else 0.0)
-            val genreAffinity = r.genre?.lowercase()?.let { taste[it] } ?: 0
-            val energyFit = s?.energy?.let { 1 - abs(it - p.values[2] / 100f) } ?: 0.5f
-            val moodFit = s?.track?.mood?.let { 100 - abs(it - p.values[3]) } ?: 50
-            (if (remoteIsNew(r, library, played)) p.values[0] else 100 - p.values[0]) +
-                (if (r.artist in artists) p.values[1] else 0) +
-                ln(1.0 + genreAffinity) * p.values[1] + extraFit + energyFit * 40 + moodFit * .3 - 20 * (s?.skips ?: 0)
-        }
+        .sortedByDescending { it.second }
+        .map { it.first }
 }
 
 fun remoteIsNew(r: io.exempale.provider.Remote, library: List<Song>, played: Set<String>): Boolean =
-    trackKey(r.source, r.id) !in played && library.none {
-        ((it.track.source == r.source && it.track.remote == r.id) || matches(it.track, r.title, r.artist, r.ms) ||
-            ((it.track.ms<=0 || r.ms<=0) && it.track.title.equals(r.title,true) && it.track.artist.equals(r.artist,true))) && !isNew(it)
-    }
+    trackKey(r.source, r.id) !in played &&
+        library.none {
+            ((it.track.source == r.source && it.track.remote == r.id) ||
+                matches(it.track, r.title, r.artist, r.ms) ||
+                ((it.track.ms <= 0 || r.ms <= 0) &&
+                    it.track.title.equals(r.title, true) &&
+                    it.track.artist.equals(r.artist, true))) && !isNew(it)
+        }
 
 fun <T> diverseArtists(items: List<T>, artist: (T) -> String, previous: String? = null): List<T> {
-    val groups = items.groupBy { artist(it).trim().lowercase() }
-        .mapValues { java.util.ArrayDeque(it.value) }.toMutableMap()
+    val groups =
+        items
+            .groupBy { artist(it).trim().lowercase() }
+            .mapValues { java.util.ArrayDeque(it.value) }
+            .toMutableMap()
     var last = previous?.trim()?.lowercase()
     return buildList {
         while (groups.isNotEmpty()) {
@@ -228,15 +401,62 @@ fun <T> diverseArtists(items: List<T>, artist: (T) -> String, previous: String? 
     }
 }
 
-suspend fun recommendationRows(api: io.exempale.provider.MusicProvider, library: List<Song>, seed: Song?, mix: Int): List<io.exempale.provider.Remote> =
+suspend fun recommendationRows(
+    api: io.exempale.provider.MusicProvider,
+    library: List<Song>,
+    seed: Song?,
+    mix: Int,
+    profile: Profile,
+    offset: Int,
+): List<Remote> =
     kotlinx.coroutines.coroutineScope {
-        val anchors = library.filter { it.track.liked && it.track.remote != null }
-            .distinctBy { it.track.artist.lowercase() }.shuffled().take(3)
-        val requests = listOf(async { runCatching { if (mix == 1) seedRemote(api, seed) else api.wave() }.getOrDefault(emptyList()) }) +
-            anchors.map { anchor -> async { runCatching { api.similar(requireNotNull(anchor.track.remote)) }.getOrDefault(emptyList()) } }
-        diverseArtists(requests.awaitAll().flatten().distinctBy { it.id }, { it.artist })
+        // Keep local files and other services' metadata on-device. Only the selected
+        // service's own IDs are sent to its similarity endpoint.
+        val anchors =
+            recommendationSeeds(
+                library.filter { it.track.source == profile.source && it.track.remote != null },
+                profile,
+                offset,
+            )
+        val requests =
+            listOf(
+                async {
+                    try {
+                        if (mix == 1) seedRemote(api, seed) else api.wave()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            ) +
+                anchors.map { song ->
+                    async {
+                        try {
+                            val t = song.track
+                            api.similar(requireNotNull(t.remote))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    }
+                }
+        val liked =
+            library
+                .asSequence()
+                .map { it.track }
+                .filter {
+                    it.source == profile.source && it.liked && !it.banned && it.remote != null
+                }
+                .sortedByDescending { it.addedAt }
+                .take(60)
+                .map { it.asRemote() }
+                .toList()
+        val results = requests.awaitAll()
+        // Similar tracks from recent likes win ties over the generic service feed.
+        (results.drop(1).flatten() + results.first() + liked).distinctBy { it.source to it.id }
     }
-
 
 // A credited performer ID is authoritative. With incomplete metadata, require an exact name.
 internal fun belongsToArtist(

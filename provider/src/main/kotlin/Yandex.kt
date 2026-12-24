@@ -3,6 +3,8 @@ package io.exempale.provider
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.Retrofit
 import retrofit2.http.*
 
@@ -29,6 +31,7 @@ data class Album(
     val cover: String?,
     val source: String = Sources.YANDEX,
 )
+
 data class Station(val id: String, val name: String)
 
 data class Performer(
@@ -37,6 +40,7 @@ data class Performer(
     val photo: String? = null,
     val source: String = Sources.YANDEX,
 )
+
 data class ArtistPage(
     val artist: Performer,
     val tracks: List<Remote>,
@@ -75,8 +79,10 @@ interface MusicProvider {
     suspend fun search(text: String, page: Int = 0): Results
 
     suspend fun artist(id: String): ArtistPage
+
     suspend fun artistTracks(id: String, page: Int = 0): List<Remote> =
         if (page == 0) artist(id).tracks else emptyList()
+
     suspend fun artistCatalog(id: String): List<Remote> {
         val tracks = linkedMapOf<String, Remote>()
         var page = 0
@@ -88,16 +94,23 @@ interface MusicProvider {
     }
 
     suspend fun album(id: String): List<Remote>
+
     suspend fun chart(): List<Remote>
+
     suspend fun releases(): List<String>
+
     suspend fun stations(): List<Station>
+
     suspend fun station(id: String): List<Remote>
+
     suspend fun wave(after: String? = null): List<Remote>
 
     suspend fun similar(id: String): List<Remote>
 }
 
 internal interface Wire {
+    @POST suspend fun sendJson(@Url path: String, @Body body: RequestBody): ResponseBody
+
     @GET suspend fun get(@Url path: String, @QueryMap params: Map<String, String>): ResponseBody
 
     @GET
@@ -113,8 +126,10 @@ private fun parseAlbum(entry: JsonElement): Album? {
     val id = entry.str("id") ?: return null
     val title = entry.str("title") ?: return null
     val artist = entry.array("artists").mapNotNull { it.str("name") }.joinToString()
-    val cover = entry.str("coverUri")?.replace("%%", "400x400")
-        ?.takeIf { it.substringBefore('/').endsWith(".yandex.net") }
+    val cover =
+        entry.str("coverUri")?.replace("%%", "400x400")?.takeIf {
+            it.substringBefore('/').endsWith(".yandex.net")
+        }
     return Album(id, title, artist, cover?.let { "https://$it" })
 }
 
@@ -122,8 +137,11 @@ private fun parsePerformer(row: JsonElement): Performer? {
     if (row !is JsonObject) return null
     val name = row.str("name") ?: return null
     val cover = row["cover"] as? JsonObject
-    val uri = (cover?.str("uri") ?: row.str("coverUri"))?.replace("%%", "400x400")
-        ?.removePrefix("https://")?.takeIf { it.substringBefore('/').endsWith(".yandex.net") }
+    val uri =
+        (cover?.str("uri") ?: row.str("coverUri"))
+            ?.replace("%%", "400x400")
+            ?.removePrefix("https://")
+            ?.takeIf { it.substringBefore('/').endsWith(".yandex.net") }
     return Performer(row.str("id"), name, uri?.let { "https://$it" })
 }
 
@@ -310,20 +328,29 @@ class Yandex internal constructor(token: String, testing: OkHttpClient?) : Music
         require(id.isNotEmpty() && id.all(Char::isDigit))
         val data = read("artists/$id/brief-info").jsonObject
         val artist = data["artist"]?.let(::parsePerformer) ?: error("Missing artist")
-        val tracks = data.array("popularTracks").mapNotNull(::parse).ifEmpty {
-            read("artists/$id/tracks", mapOf("page" to "0", "page-size" to "20"))
-                .array("tracks").mapNotNull(::parse)
-        }
-        val albums = (data.array("albums") + data.array("lastReleases") + data.array("alsoAlbums"))
-            .mapNotNull(::parseAlbum).distinctBy { it.id }
-        return ArtistPage(artist, tracks, albums,
-            data.array("similarArtists").mapNotNull(::parsePerformer).filter { it.id != id })
+        val tracks =
+            data.array("popularTracks").mapNotNull(::parse).ifEmpty {
+                read("artists/$id/tracks", mapOf("page" to "0", "page-size" to "20"))
+                    .array("tracks")
+                    .mapNotNull(::parse)
+            }
+        val albums =
+            (data.array("albums") + data.array("lastReleases") + data.array("alsoAlbums"))
+                .mapNotNull(::parseAlbum)
+                .distinctBy { it.id }
+        return ArtistPage(
+            artist,
+            tracks,
+            albums,
+            data.array("similarArtists").mapNotNull(::parsePerformer).filter { it.id != id },
+        )
     }
 
     override suspend fun artistTracks(id: String, page: Int): List<Remote> {
         require(id.isNotEmpty() && id.all(Char::isDigit) && page >= 0)
         return read("artists/$id/tracks", mapOf("page" to page.toString(), "page-size" to "50"))
-            .array("tracks").mapNotNull(::parse)
+            .array("tracks")
+            .mapNotNull(::parse)
     }
 
     override suspend fun album(id: String): List<Remote> {
@@ -331,8 +358,14 @@ class Yandex internal constructor(token: String, testing: OkHttpClient?) : Music
         val data = read("albums/$id/with-tracks")
         return data.array("volumes").flatMap { volume ->
             volume.jsonArray.mapNotNull { item ->
-                parse(item)?.let { it.copy(albumId=id, album=data.str("title") ?: it.album,
-                    genre=it.genre ?: data.str("genre"), year=it.year ?: data.str("year")?.toIntOrNull()) }
+                parse(item)?.let {
+                    it.copy(
+                        albumId = id,
+                        album = data.str("title") ?: it.album,
+                        genre = it.genre ?: data.str("genre"),
+                        year = it.year ?: data.str("year")?.toIntOrNull(),
+                    )
+                }
             }
         }
     }
@@ -343,30 +376,46 @@ class Yandex internal constructor(token: String, testing: OkHttpClient?) : Music
         return chart.array("tracks").mapNotNull { parse(it.jsonObject["track"] ?: it) }
     }
 
-    override suspend fun releases() = read("landing3/new-releases").array("newReleases")
-        .mapNotNull { (it as? JsonPrimitive)?.contentOrNull ?: (it as? JsonObject)?.str("id") }
-        .distinct()
+    override suspend fun releases() =
+        read("landing3/new-releases")
+            .array("newReleases")
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull ?: (it as? JsonObject)?.str("id") }
+            .distinct()
 
-    override suspend fun stations() = read("rotor/stations/list",mapOf("language" to "ru"))
-        .jsonArray.mapNotNull { row ->
+    override suspend fun stations() =
+        read("rotor/stations/list", mapOf("language" to "ru")).jsonArray.mapNotNull { row ->
             val station = row.jsonObject["station"] as? JsonObject ?: return@mapNotNull null
             val id = station["id"] as? JsonObject ?: return@mapNotNull null
             val type = id.str("type") ?: return@mapNotNull null
             val tag = id.str("tag") ?: return@mapNotNull null
-            Station("$type:$tag",station.str("name") ?: return@mapNotNull null)
+            Station("$type:$tag", station.str("name") ?: return@mapNotNull null)
         }
 
     override suspend fun station(id: String): List<Remote> {
-        require(id.matches(Regex("""(artist|genre|mood|activity|moodenergyscore):[a-zA-Z0-9_-]+""")))
-        return read("rotor/station/$id/tracks").array("sequence")
-            .mapNotNull { it.jsonObject["track"]?.let(::parse) }
-    }
-
-    override suspend fun wave(after: String?) =
-        read("rotor/station/user:onyourwave/tracks",
-            after?.let { mapOf("queue" to it) } ?: emptyMap()).array("sequence").mapNotNull {
+        require(
+            id.matches(Regex("""(artist|genre|mood|activity|moodenergyscore):[a-zA-Z0-9_-]+"""))
+        )
+        return read("rotor/station/$id/tracks").array("sequence").mapNotNull {
             it.jsonObject["track"]?.let(::parse)
         }
+    }
+
+    internal suspend fun rotor(path: String, data: JsonObject): ResponseBody =
+        api.sendJson(
+            "rotor/session/$path",
+            data.toString().toRequestBody("application/json".toMediaType()),
+        )
+
+    internal suspend fun rotorPage(path: String, data: JsonObject) =
+        rotor(path, data).result().jsonObject
+
+    override suspend fun wave(after: String?) =
+        read(
+                "rotor/station/user:onyourwave/tracks",
+                after?.let { mapOf("queue" to it) } ?: emptyMap(),
+            )
+            .array("sequence")
+            .mapNotNull { it.jsonObject["track"]?.let(::parse) }
 
     override suspend fun similar(id: String) =
         read("tracks/$id/similar").array("similarTracks").mapNotNull(::parse)

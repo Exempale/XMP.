@@ -1,12 +1,11 @@
 package io.exempale.xmp
 
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,10 +13,10 @@ import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.semantics.*
 import kotlin.math.*
 
 @kotlinx.serialization.Serializable
@@ -85,7 +84,9 @@ fun Tabs(page: Int, set: (Int) -> Unit) {
                     Text(
                         listOf("Волна", "Поиск", "Медиатека", "Радио", "Профиль")[i],
                         color = if (i == page) Color.White else Ink,
-                        fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -131,13 +132,27 @@ fun Tune(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
+            Text(
+                "XMP учитывает медиатеку, свежие лайки и пропуски. Эти настройки не влияют на Я. Волну.",
+                color = Ink,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+            )
             Text("Источник рекомендаций", fontWeight = FontWeight.SemiBold)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf("ya", "sc", "sp", "yt")) { source ->
-                    FilterChip(p.source == source, { p = p.copy(source = source) }, { Text(serviceLabel(source)) })
+                    FilterChip(
+                        p.source == source,
+                        { p = p.copy(source = source) },
+                        { Text(serviceLabel(source)) },
+                    )
                 }
             }
-            Text("Spotify Premium воспроизводится встроенным плеером XMP.", color = Ink, fontSize = 12.sp)
+            Text(
+                "Spotify Premium воспроизводится встроенным плеером XMP.",
+                color = Ink,
+                fontSize = 12.sp,
+            )
             @Composable
             fun Adjust(i: Int, label: String, hint: String) {
                 Column(
@@ -162,10 +177,10 @@ fun Tune(
                                 p.copy(
                                     values =
                                         p.values.toMutableList().apply {
-                                            val percent=(100 * value).roundToInt()
+                                            val percent = (100 * value).roundToInt()
                                             set(i, percent)
-                                            if(i==8 && percent==0) set(0,100)
-                                            if(i==0 && percent<100 && get(8)==0) set(8,1)
+                                            if (i == 8 && percent == 0) set(0, 100)
+                                            if (i == 0 && percent < 100 && get(8) == 0) set(8, 1)
                                         }
                                 )
                         },
@@ -173,13 +188,22 @@ fun Tune(
                 }
             }
             Adjust(0, "Новые треки", "Знакомые и скачанные · ${100-p.values[0]} %")
-            Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text("Треки с телефона", Modifier.weight(1f))
-                Switch(checked = p.downloaded && !p.onlyNew, enabled = !p.onlyNew,
-                    onCheckedChange = { p=p.copy(downloaded=it) })
+                Switch(
+                    checked = p.downloaded && !p.onlyNew,
+                    enabled = !p.onlyNew,
+                    onCheckedChange = { p = p.copy(downloaded = it) },
+                )
             }
-            if (p.mode=="OFFLINE" && (p.onlyNew || !p.downloaded))
-                Text("Для офлайн-волны разреши треки с телефона и увеличь долю знакомых.",color=Red)
+            if (p.mode == "OFFLINE" && (p.onlyNew || !p.downloaded))
+                Text(
+                    "Для офлайн-волны разреши треки с телефона и увеличь долю знакомых.",
+                    color = Red,
+                )
             Adjust(1, "Сходство с любимой музыкой", "Ближе к твоему вкусу")
             Adjust(2, "Энергичность", "От спокойной к драйвовой")
             Column(Modifier.fillMaxWidth().pane().padding(horizontal = 14.dp)) {
@@ -287,7 +311,11 @@ fun Tune(
                                     )
                                     Adjust(6, "Бас", "Доля низких частот")
                                     Adjust(7, "Повторы", "0% — исключить все прослушанные в XMP")
-                                    Adjust(8, "Давно не звучало", "0% — только новые треки без скачанных")
+                                    Adjust(
+                                        8,
+                                        "Давно не звучало",
+                                        "0% — только новые треки без скачанных",
+                                    )
                                     Input(1, "Годы, например 2000-2020")
                                     Input(4, "Исключить исполнителей")
                                 }
@@ -314,7 +342,7 @@ fun Tune(
         Button(
             { launch(p, name.trim()) },
             Modifier.fillMaxWidth().padding(vertical = 16.dp).height(54.dp),
-            enabled = p.mode!="OFFLINE" || (p.downloaded && !p.onlyNew),
+            enabled = p.mode != "OFFLINE" || (p.downloaded && !p.onlyNew),
             colors = ButtonDefaults.buttonColors(containerColor = Ruby),
         ) {
             Icon(Icons.Outlined.PlayArrow, null)
@@ -326,14 +354,32 @@ fun Tune(
 @Composable
 fun WaveTitle(height: Dp) {
     val letters = remember {
-        listOf("10001/11011/10101/10101/10001/10001/10001", "01110/10001/10001/10001/10001/10001/01110", "01111/10001/10001/01111/00101/01001/10001", "00000/00000/00000/00000/00000/00000/00000", "11110/10001/10001/11110/10001/10001/11110", "01110/10001/10001/10001/10001/10001/01110", "00111/01001/01001/01001/01001/10001/10001", "10001/10001/10001/11111/10001/10001/10001", "01110/10001/10001/11111/10001/10001/10001").map { it.split('/') }
+        listOf(
+                "10001/11011/10101/10101/10001/10001/10001",
+                "01110/10001/10001/10001/10001/10001/01110",
+                "01111/10001/10001/01111/00101/01001/10001",
+                "00000/00000/00000/00000/00000/00000/00000",
+                "11110/10001/10001/11110/10001/10001/11110",
+                "01110/10001/10001/10001/10001/10001/01110",
+                "00111/01001/01001/01001/01001/10001/10001",
+                "10001/10001/10001/11111/10001/10001/10001",
+                "01110/10001/10001/11111/10001/10001/10001",
+            )
+            .map { it.split('/') }
     }
-    Canvas(Modifier.height(height).aspectRatio(53f / 7f).semantics { contentDescription = "Моя волна" }) {
+    Canvas(
+        Modifier.height(height).aspectRatio(53f / 7f).semantics { contentDescription = "Моя волна" }
+    ) {
         val pitch = minOf(size.width / 53f, size.height / 7f)
         letters.forEachIndexed { index, rows ->
             rows.forEachIndexed { y, row ->
                 row.forEachIndexed { x, dot ->
-                    if (dot == '1') drawCircle(Color.White, pitch * .32f, Offset((index * 6 + x + .5f) * pitch, (y + .5f) * pitch))
+                    if (dot == '1')
+                        drawCircle(
+                            Color.White,
+                            pitch * .32f,
+                            Offset((index * 6 + x + .5f) * pitch, (y + .5f) * pitch),
+                        )
                 }
             }
         }

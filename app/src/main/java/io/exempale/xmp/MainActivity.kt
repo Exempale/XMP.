@@ -1,8 +1,5 @@
 package io.exempale.xmp
 
-import androidx.core.content.edit
-import androidx.core.net.toUri
-
 import android.os.Bundle
 import androidx.activity.*
 import androidx.activity.compose.*
@@ -18,7 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,15 +27,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import dagger.hilt.android.AndroidEntryPoint
+import io.exempale.provider.Sources
 import kotlin.math.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import io.exempale.provider.Sources
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -68,8 +66,11 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
         )
         setContent { MaterialTheme(colorScheme = colors) { App(vm) } }
-        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        if (
+            android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
             val prefs = getSharedPreferences("release_cache", 0)
             if (!prefs.getBoolean("notificationPermissionAsked", false)) {
                 prefs.edit { putBoolean("notificationPermissionAsked", true) }
@@ -80,6 +81,9 @@ class MainActivity : ComponentActivity() {
 }
 
 fun clock(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
+
+internal fun showPlaybackBar(modal: String, artistOpen: Boolean, onboard: Boolean) =
+    !onboard && (modal.isEmpty() || artistOpen)
 
 @Composable
 fun App(vm: Model) {
@@ -100,9 +104,12 @@ fun App(vm: Model) {
             return@LaunchedEffect
         }
         p?.pause()
-        context.startActivity(android.content.Intent(context, ServiceAuthActivity::class.java)
-            .putExtra("service", Sources.YOUTUBE)
-            .putExtra("watchId", videoId))
+        context.startActivity(
+            android.content
+                .Intent(context, ServiceAuthActivity::class.java)
+                .putExtra("service", Sources.YOUTUBE)
+                .putExtra("watchId", videoId)
+        )
     }
     val online by vm.connected.collectAsStateWithLifecycle()
     val status by vm.sync.collectAsStateWithLifecycle()
@@ -126,43 +133,52 @@ fun App(vm: Model) {
     val device by vm.device.collectAsStateWithLifecycle()
     val air = radioNow(id == LIVE_ID || (page == 3 && !podcasts && modal.isEmpty()))
     val live = air.song.takeIf { id == LIVE_ID }
-    val song = remember(id, p, catalog, all, device, live) {
-        val parsed = parseTrackKey(id)
-        catalog.find { it.track.id == id }
-            ?: all.find { it.track.id == id }
-            ?: device.find { it.track.id == id }
-            ?: if (id.startsWith("stream-") || parsed != null) {
-                val meta = p?.currentMediaItem?.mediaMetadata
-                Song(
-                    Track(
-                        id,
-                        live?.title ?: meta?.title?.toString()
-                            ?: if (id.startsWith("stream-")) "Поток" else "Трек " + Sources.title(parsed?.first ?: "ya"),
-                        live?.artist ?: meta?.artist?.toString().orEmpty(),
-                        album = meta?.albumTitle?.toString().orEmpty(),
-                        ms = p?.displayDuration() ?: 0L,
-                        art = live?.art ?: meta?.artworkUri?.toString(),
-                        remote = parsed?.second,
-                        source = parsed?.first ?: "ya",
-                        liked = live?.let { vm.radioLiked(it, all) }
-                            ?: parsed?.let { (src, remote) ->
-                                all.any { it.track.remote == remote && it.track.source == src && it.track.liked }
-                            } ?: false,
-                    ),
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    0,
-                    0,
-                    null,
-                    0,
-                )
-            } else null
-    }
+    val song =
+        remember(id, p, catalog, all, device, live) {
+            val parsed = parseTrackKey(id)
+            catalog.find { it.track.id == id }
+                ?: all.find { it.track.id == id }
+                ?: device.find { it.track.id == id }
+                ?: if (id.startsWith("stream-") || parsed != null) {
+                    val meta = p?.currentMediaItem?.mediaMetadata
+                    Song(
+                        Track(
+                            id,
+                            live?.title
+                                ?: meta?.title?.toString()
+                                ?: if (id.startsWith("stream-")) "Поток"
+                                else "Трек " + Sources.title(parsed?.first ?: "ya"),
+                            live?.artist ?: meta?.artist?.toString().orEmpty(),
+                            album = meta?.albumTitle?.toString().orEmpty(),
+                            ms = p?.displayDuration() ?: 0L,
+                            art = live?.art ?: meta?.artworkUri?.toString(),
+                            remote = parsed?.second,
+                            source = parsed?.first ?: "ya",
+                            liked =
+                                live?.let { vm.radioLiked(it, all) }
+                                    ?: parsed?.let { (src, remote) ->
+                                        all.any {
+                                            it.track.remote == remote &&
+                                                it.track.source == src &&
+                                                it.track.liked
+                                        }
+                                    }
+                                    ?: false,
+                        ),
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        0,
+                        0,
+                        null,
+                        0,
+                    )
+                } else null
+        }
     val t = song?.track
     val selected by vm.selected.collectAsStateWithLifecycle()
     val widgetMenu by vm.widgetMenu.collectAsStateWithLifecycle()
@@ -180,24 +196,37 @@ fun App(vm: Model) {
             vm.widgetMenu.value = false
         }
     }
-    selected?.let { target ->
-        TrackActions(vm, target, all) { vm.selected.value = null }
-    }
+    selected?.let { target -> TrackActions(vm, target, all) { vm.selected.value = null } }
     DisposableEffect(p) {
         fun update() {
             id = p?.currentMediaItem?.mediaId.orEmpty()
             playing = p?.isPlaying == true
         }
-        val listener = object : androidx.media3.common.Player.Listener {
-            override fun onMediaItemTransition(item: androidx.media3.common.MediaItem?, reason: Int) {
-                id = item?.mediaId.orEmpty()
+        val listener =
+            object : androidx.media3.common.Player.Listener {
+                override fun onMediaItemTransition(
+                    item: androidx.media3.common.MediaItem?,
+                    reason: Int,
+                ) {
+                    id = item?.mediaId.orEmpty()
+                }
+
+                override fun onEvents(
+                    player: androidx.media3.common.Player,
+                    events: androidx.media3.common.Player.Events,
+                ) {
+                    update()
+                    if (
+                        events.containsAny(
+                            Player.EVENT_POSITION_DISCONTINUITY,
+                            Player.EVENT_TIMELINE_CHANGED,
+                            Player.EVENT_PLAYBACK_STATE_CHANGED,
+                            Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        )
+                    )
+                        tick++
+                }
             }
-            override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
-                update()
-                if(events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_TIMELINE_CHANGED,
-                    Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) tick++
-            }
-        }
         p?.addListener(listener)
         update()
         onDispose { p?.removeListener(listener) }
@@ -220,10 +249,19 @@ fun App(vm: Model) {
     val loginPromptRequired by vm.loginPromptRequired.collectAsStateWithLifecycle()
     val telegramState by vm.telegram.state.collectAsStateWithLifecycle()
     val connectedServices by vm.services.collectAsStateWithLifecycle()
-    val onboard = !authenticated && connectedServices.isEmpty() && telegramState.name == null && (!skip || loginPromptRequired)
+    val onboard =
+        !authenticated &&
+            connectedServices.isEmpty() &&
+            telegramState.name == null &&
+            (!skip || loginPromptRequired)
     BackHandler(modal != "" || page != 0) { if (modal != "") modal = "" else page = 0 }
     fun like() {
-        if (id == LIVE_ID) { live?.let { vm.radioLike(it) { vm.notice.value = "Выберите версию трека во вкладке Радио" } }; return }
+        if (id == LIVE_ID) {
+            live?.let {
+                vm.radioLike(it) { vm.notice.value = "Выберите версию трека во вкладке Радио" }
+            }
+            return
+        }
         if (id.startsWith("device-")) {
             song?.path?.let { vm.load(listOf(it.toUri()), false, "♥") }
             return
@@ -262,6 +300,9 @@ fun App(vm: Model) {
     fun toggle() {
         vm.toggle()
     }
+    val viewed by vm.artistView.collectAsStateWithLifecycle()
+    val ownWave =
+        Audio.engine?.let { it.wave && it.mix == 0 && it.activeProfile == profile } == true
     fun action(key: String) {
         when (key) {
             "sync" -> page = 4
@@ -271,7 +312,7 @@ fun App(vm: Model) {
             "play" -> toggle()
             "wave" ->
                 when {
-                    Audio.engine?.wave == true && t != null && p?.playbackState != Player.STATE_ENDED -> vm.toggle()
+                    ownWave && t != null && p?.playbackState != Player.STATE_ENDED -> vm.toggle()
                     else -> vm.wave(0)
                 }
             "prev" -> p?.seekToPrevious()
@@ -286,7 +327,7 @@ fun App(vm: Model) {
             }
         }
     }
-    ThemeSync(vm,t?.art)
+    ThemeSync(vm, t?.art)
     UpdatePrompt(vm)
     TelegramForeground(vm)
     Surface(color = AppBlack, modifier = Modifier.fillMaxSize()) {
@@ -311,12 +352,16 @@ fun App(vm: Model) {
                     label = "content",
                 ) { (m, pg, ob) ->
                     when {
-                        ob -> Onboard(
-                            vm,
-                            skip = { vm.dismissLogin() },
-                            profile = { page = 4; vm.dismissLogin() },
-                        )
-                        m == "stats" -> Statistics(vm,all) { modal="" }
+                        ob ->
+                            Onboard(
+                                vm,
+                                skip = { vm.dismissLogin() },
+                                profile = {
+                                    page = 4
+                                    vm.dismissLogin()
+                                },
+                            )
+                        m == "stats" -> Statistics(vm, all) { modal = "" }
                         m == "wave" ->
                             Tune(profile, profiles, { modal = "" }) { v, n ->
                                 vm.tune(v, n)
@@ -326,15 +371,25 @@ fun App(vm: Model) {
                             }
                         m == "player" ->
                             if (p != null)
-                                PlayerScreen(vm, p!!, song, tick, if (saving) null else level, ::like, ::toggle, { vm.selected.value = song }) {
+                                PlayerScreen(
+                                    vm,
+                                    p!!,
+                                    song,
+                                    tick,
+                                    if (saving) null else level,
+                                    ::like,
+                                    ::toggle,
+                                    { vm.selected.value = song },
+                                ) {
                                     modal = ""
                                 }
                         else ->
                             when (pg) {
                                 0 ->
                                     Home(
-                                        playing,
-                                        !saving && settings[booleanPreferencesKey("visual")] != false,
+                                        playing && ownWave,
+                                        !saving &&
+                                            settings[booleanPreferencesKey("visual")] != false,
                                         if (playing) level else 0f,
                                         online,
                                         status,
@@ -344,19 +399,34 @@ fun App(vm: Model) {
                                     )
                                 1,
                                 2 -> LibraryScreen(vm, all, pg == 1) { page = 1 }
-                                3 -> RadioScreen(vm,p,id,playing,podcasts,air) { podcasts=it }
+                                3 ->
+                                    RadioScreen(vm, p, id, playing, podcasts, air) { podcasts = it }
                                 4 -> Settings(vm, status, all) { modal = "stats" }
                             }
                     }
                 }
-                val viewed by vm.artistView.collectAsStateWithLifecycle()
-                viewed?.let { artist ->
-                    key(artist) { ArtistOverlay(vm, artist, catalog) }
-                }
+                viewed?.let { artist -> key(artist) { ArtistOverlay(vm, artist, catalog) } }
             }
-            if (modal == "" && !onboard) {
-                if (t != null) Mini(t, p, playing, { vm.artistView.value = null; modal = "player" }, ::toggle, ::like) { vm.selected.value = song }
-                Tabs(page) { vm.artistView.value = null; page = it }
+            if (showPlaybackBar(modal, viewed != null, onboard)) {
+                if (t != null)
+                    Mini(
+                        t,
+                        p,
+                        playing,
+                        {
+                            vm.artistView.value = null
+                            modal = "player"
+                        },
+                        ::toggle,
+                        ::like,
+                    ) {
+                        vm.selected.value = song
+                    }
+                Tabs(page) {
+                    vm.artistView.value = null
+                    modal = ""
+                    page = it
+                }
             }
         }
     }
@@ -374,7 +444,7 @@ fun PlayerScreen(
     more: () -> Unit,
     close: () -> Unit,
 ) {
-    val timing = remember(p,tick,s?.track?.id,s?.track?.ms) { p.displayTime(s?.track?.ms ?: 0L) }
+    val timing = remember(p, tick, s?.track?.id, s?.track?.ms) { p.displayTime(s?.track?.ms ?: 0L) }
     val pos = timing.position
     val duration = timing.duration
     var drag by remember(s?.track?.id) { mutableStateOf<Float?>(null) }
@@ -416,16 +486,19 @@ fun PlayerScreen(
             ) {
                 Btn(Icons.Outlined.KeyboardArrowDown, "Свернуть", action = close)
                 if (Audio.engine?.wave == true && Audio.engine?.mix == YANDEX_WAVE)
-                    Text("Я. Волна", fontSize=20.sp,fontWeight=FontWeight.Bold)
-                else if (Audio.engine?.wave == true) WaveTitle(20.dp) else Text(
-                    if (s?.track?.id == LIVE_ID) "MEDVED RADIO"
-                    else if (s?.track?.id?.startsWith("stream-medved-track-") == true) "MEDVED RADIO · Демо"
-                    else if (s?.track?.id?.startsWith("stream-podcast-") == true) "Подкасты"
-                    else if (s?.track?.id?.startsWith("stream-") == true) "Аудиопоток"
-                    else "Медиатека",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+                    Text("Я. Волна", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                else if (Audio.engine?.wave == true) WaveTitle(20.dp)
+                else
+                    Text(
+                        if (s?.track?.id == LIVE_ID) "MEDVED RADIO"
+                        else if (s?.track?.id?.startsWith("stream-medved-track-") == true)
+                            "MEDVED RADIO · Демо"
+                        else if (s?.track?.id?.startsWith("stream-podcast-") == true) "Подкасты"
+                        else if (s?.track?.id?.startsWith("stream-") == true) "Аудиопоток"
+                        else "Медиатека",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 Btn(Icons.Outlined.MoreVert, "Действия", action = more)
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -463,24 +536,35 @@ fun PlayerScreen(
             ) {
                 TrackTransition(s?.track, Modifier.weight(1f)) { track ->
                     Column(Modifier.fillMaxWidth()) {
-                        Text(track?.title.orEmpty(), fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        ArtistLinks(vm,track,p,16)
+                        Text(
+                            track?.title.orEmpty(),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        ArtistLinks(vm, track, p, 16)
                     }
                 }
-                if(s?.track?.id?.startsWith("stream-podcast-")!=true) HeartButton(s?.track?.liked == true, like)
+                if (s?.track?.id?.startsWith("stream-podcast-") != true)
+                    HeartButton(s?.track?.liked == true, like)
             }
             Spacer(Modifier.height(6.dp))
-            if (s?.track?.id == LIVE_ID) Text("●  ПРЯМОЙ ЭФИР",color=Red) else {
-            PlaybackScrubber(p, timing, drag, { drag = it })
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    clock(drag?.let { (duration * it).toLong() } ?: pos),
-                    color = Ink,
-                    fontSize = 13.sp,
-                )
-                Text(if (duration > 0) clock(duration) else "—:—", color = Ink, fontSize = 13.sp)
-            }
+            if (s?.track?.id == LIVE_ID) Text("●  ПРЯМОЙ ЭФИР", color = Red)
+            else {
+                PlaybackScrubber(p, timing, drag, { drag = it })
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        clock(drag?.let { (duration * it).toLong() } ?: pos),
+                        color = Ink,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        if (duration > 0) clock(duration) else "—:—",
+                        color = Ink,
+                        fontSize = 13.sp,
+                    )
+                }
             }
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 9.dp),
@@ -540,10 +624,7 @@ fun PlayerScreen(
                             .height(65.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color(0xff101010))
-                            .clickable {
-                                sheet = i
-
-                            },
+                            .clickable { sheet = i },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {

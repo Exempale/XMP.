@@ -31,7 +31,8 @@ import coil.compose.AsyncImage
 import kotlin.math.*
 
 val Line = Color(0xff393939)
-val Ruby get() = Red
+val Ruby
+    get() = Red
 
 fun Modifier.pane(radius: Int = 18, selected: Boolean = false) =
     clip(RoundedCornerShape(radius.dp))
@@ -80,9 +81,7 @@ fun Field(active: Boolean, seed: Int, level: Float) {
                 val f = (1 - abs(w)).pow(1.26f) * (.68f + .28f * cos(l * 2.05f - a))
                 val red = xx + .12f * sin(l * 2 + a) + .08f * w > .54f
                 drawCircle(
-                    (if (red) accent else Color.White).copy(
-                        alpha = (.035f + f).coerceAtMost(1f)
-                    ),
+                    (if (red) accent else Color.White).copy(alpha = (.035f + f).coerceAtMost(1f)),
                     (.36f + f * (.83f + intensity * .61f)).dp.toPx(),
                     Offset(xx * size.width, y * size.height),
                 )
@@ -119,7 +118,9 @@ fun Art(t: Track?, modifier: Modifier) {
         if (model != null)
             AsyncImage(
                 if (model is String) io.exempale.provider.youtubeCoverUrl(model) else model,
-                t?.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop
+                t?.title,
+                Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
             )
         else
             Canvas(Modifier.fillMaxSize()) {
@@ -193,13 +194,14 @@ fun Home(
             }
         }
         Text(
-            "Персональные рекомендации",
+            "Моя волна · рекомендации XMP",
             color = Ink,
             fontSize = 13.sp,
             modifier = Modifier.padding(bottom = 22.dp),
         )
         val state = rememberLazyListState()
-        val activePage by remember(state) { derivedStateOf { if (state.firstVisibleItemIndex >= 2) 1 else 0 } }
+        val activePage by
+            remember(state) { derivedStateOf { if (state.firstVisibleItemIndex >= 2) 1 else 0 } }
         val names =
             listOf(
                 "Настроить\nволну",
@@ -264,11 +266,7 @@ fun Home(
             repeat(2) {
                 Box(
                     Modifier.size(7.dp)
-                        .background(
-                            if (it == activePage) Color.White
-                            else Line,
-                            CircleShape,
-                        )
+                        .background(if (it == activePage) Color.White else Line, CircleShape)
                 )
             }
         }
@@ -276,8 +274,16 @@ fun Home(
 }
 
 @Composable
-fun Mini(t: Track, p: MediaController?, playing: Boolean, open: () -> Unit, toggle: () -> Unit, like: () -> Unit, more: () -> Unit) {
-    var progress by remember(t.id,p) { mutableFloatStateOf(p?.displayProgress(t.ms) ?: 0f) }
+fun Mini(
+    t: Track,
+    p: MediaController?,
+    playing: Boolean,
+    open: () -> Unit,
+    toggle: () -> Unit,
+    like: () -> Unit,
+    more: () -> Unit,
+) {
+    var progress by remember(t.id, p) { mutableFloatStateOf(p?.displayProgress(t.ms) ?: 0f) }
     LaunchedEffect(t.id, t.ms, p) {
         while (p != null) {
             progress = p.displayProgress(t.ms)
@@ -285,7 +291,10 @@ fun Mini(t: Track, p: MediaController?, playing: Boolean, open: () -> Unit, togg
         }
     }
     // Плавная интерполяция между редкими обновлениями позиции.
-    val shown = key(t.id) { animateFloatAsState(progress, tween(140, easing = LinearEasing), label = "miniPos") }
+    val shown =
+        key(t.id) {
+            animateFloatAsState(progress, tween(140, easing = LinearEasing), label = "miniPos")
+        }
     Row(
         Modifier.fillMaxWidth()
             .padding(horizontal = 20.dp)
@@ -317,16 +326,27 @@ fun Mini(t: Track, p: MediaController?, playing: Boolean, open: () -> Unit, togg
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Art(track, Modifier.size(46.dp).clip(RoundedCornerShape(9.dp)))
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                    Text(track?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(track?.artist.orEmpty(), color = Ink, fontSize = 12.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        track?.title.orEmpty(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        track?.artist.orEmpty(),
+                        color = Ink,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Spacer(Modifier.height(5.dp))
-                    if (t.id == LIVE_ID) Text("● ЭФИР",color=Red,fontSize=10.sp) else Bar(shown.value, 3, false)
+                    if (t.id == LIVE_ID) Text("● ЭФИР", color = Red, fontSize = 10.sp)
+                    else Bar(shown.value, 3, false)
                 }
             }
         }
-        if(!t.id.startsWith("stream-podcast-")) HeartButton(t.liked, like)
+        if (!t.id.startsWith("stream-podcast-")) HeartButton(t.liked, like)
         Btn(Icons.Outlined.MoreVert, "Действия", action = more)
         Btn(
             if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
@@ -386,8 +406,15 @@ fun HeartButton(liked: Boolean, action: () -> Unit) {
         }
     }
     IconButton(action) {
-        Icon(if (liked) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
-            if (liked) "Убрать лайк" else "Нравится", tint = if (liked) Red else Color.White,
-            modifier = Modifier.size(25.dp).graphicsLayer { scaleX = scale.value; scaleY = scale.value })
+        Icon(
+            if (liked) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+            if (liked) "Убрать лайк" else "Нравится",
+            tint = if (liked) Red else Color.White,
+            modifier =
+                Modifier.size(25.dp).graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                },
+        )
     }
 }

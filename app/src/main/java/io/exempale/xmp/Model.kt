@@ -1,11 +1,9 @@
 package io.exempale.xmp
 
-import androidx.core.content.edit
-import androidx.core.net.toUri
-
-
 import android.content.*
 import android.net.*
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.datastore.preferences.core.*
 import androidx.lifecycle.*
 import androidx.media3.session.*
@@ -20,11 +18,12 @@ import kotlinx.coroutines.flow.*
 import kotlinx.serialization.*
 import kotlinx.serialization.json.Json
 
-internal fun Results.mergePage(previous: Results?): Results = Results(
-    songs = (previous?.songs.orEmpty() + songs).distinctBy { it.source to it.id },
-    artists = (previous?.artists.orEmpty() + artists).distinctBy { it.source to (it.id ?: it) },
-    albums = (previous?.albums.orEmpty() + albums).distinctBy { it.source to (it.id ?: it) },
-)
+internal fun Results.mergePage(previous: Results?): Results =
+    Results(
+        songs = (previous?.songs.orEmpty() + songs).distinctBy { it.source to it.id },
+        artists = (previous?.artists.orEmpty() + artists).distinctBy { it.source to (it.id ?: it) },
+        albums = (previous?.albums.orEmpty() + albums).distinctBy { it.source to (it.id ?: it) },
+    )
 
 @HiltViewModel
 class Model @Inject constructor(val repo: Repository) : ViewModel() {
@@ -32,9 +31,13 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         MutableStateFlow(io.exempale.provider.Results(emptyList(), emptyList(), emptyList()))
     val playlists = MutableStateFlow(emptyList<CollectionRef>())
     val auth = MutableStateFlow("")
-    private val sessionConnected = MutableStateFlow(repo.context.getSharedPreferences("private", 0).contains("auth"))
+    private val sessionConnected =
+        MutableStateFlow(repo.context.getSharedPreferences("private", 0).contains("auth"))
     val authenticated = sessionConnected.asStateFlow()
-    private val promptRequired = MutableStateFlow(repo.context.getSharedPreferences("private", 0).getBoolean("loginPromptRequired", false))
+    private val promptRequired =
+        MutableStateFlow(
+            repo.context.getSharedPreferences("private", 0).getBoolean("loginPromptRequired", false)
+        )
     val loginPromptRequired = promptRequired.asStateFlow()
 
     fun dismissLogin() = task {
@@ -54,26 +57,38 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                     val token = input.trim()
                     val api = Yandex(token)
                     auth.value = "Проверяем аккаунт Музыки…"
-                    val uid = try { api.account() } catch (e: Exception) {
-                        ensureActive()
-                        if (!fromSdk) throw e
-                        yandexIdentity(token)
-                    }
-                    val syncAllowed = try { api.likes(uid); true } catch (e: Exception) {
-                        ensureActive()
-                        auth.value = "Проверяем воспроизведение…"
-                        val candidates = api.wave().take(3)
-                        if (candidates.none {
-                            try { api.files(it.id,"hq",listOf("mp3")).isNotEmpty() }
-                            catch (failure: Exception) {
-                                ensureActive()
-                                if (it == candidates.last()) throw failure
-                                false
-                            }
-                        })
-                            throw LoginFailure("Яндекс не предоставил доступ к воспроизведению.")
-                        false
-                    }
+                    val uid =
+                        try {
+                            api.account()
+                        } catch (e: Exception) {
+                            ensureActive()
+                            if (!fromSdk) throw e
+                            yandexIdentity(token)
+                        }
+                    val syncAllowed =
+                        try {
+                            api.likes(uid)
+                            true
+                        } catch (e: Exception) {
+                            ensureActive()
+                            auth.value = "Проверяем воспроизведение…"
+                            val candidates = api.wave().take(3)
+                            if (
+                                candidates.none {
+                                    try {
+                                        api.files(it.id, "hq", listOf("mp3")).isNotEmpty()
+                                    } catch (failure: Exception) {
+                                        ensureActive()
+                                        if (it == candidates.last()) throw failure
+                                        false
+                                    }
+                                }
+                            )
+                                throw LoginFailure(
+                                    "Яндекс не предоставил доступ к воспроизведению."
+                                )
+                            false
+                        }
                     ensureActive()
                     val prefs = c.getSharedPreferences("account", 0)
                     if (prefs.getString("uid", uid) != uid)
@@ -83,16 +98,25 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                     c.getSharedPreferences("private", 0).edit { remove("loginPromptRequired") }
                     promptRequired.value = false
                     sessionConnected.value = true
-                    dao.state(SyncState("sync", if(syncAllowed) "Аккаунт подключён" else "Доступно воспроизведение без синхронизации"))
+                    dao.state(
+                        SyncState(
+                            "sync",
+                            if (syncAllowed) "Аккаунт подключён"
+                            else "Доступно воспроизведение без синхронизации",
+                        )
+                    )
                     auth.value = "Подключено · $uid"
-                    if(syncAllowed) schedule(c, true, true)
+                    if (syncAllowed) schedule(c, true, true)
                 }
                 Audio.engine?.warmWave(profile.value)
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 val step = auth.value.removeSuffix("…")
                 auth.value =
-                    if (fromSdk) "Яндекс ID подтвердил вход. $step · " + failure(e) + " · Подключение по OAuth доступно в профиле."
+                    if (fromSdk)
+                        "Яндекс ID подтвердил вход. $step · " +
+                            failure(e) +
+                            " · Подключение по OAuth доступно в профиле."
                     else "$step · " + failure(e)
             }
         }
@@ -124,10 +148,10 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     private fun privatePrefs() = repo.context.getSharedPreferences("private", 0)
 
     val services = MutableStateFlow(emptySet<String>())
-    val spotifyPremium = MutableStateFlow(privatePrefs().getString("spPremium", null)?.toBooleanStrictOrNull())
+    val spotifyPremium =
+        MutableStateFlow(privatePrefs().getString("spPremium", null)?.toBooleanStrictOrNull())
     val spotifyOffer = MutableStateFlow(false)
-    val transfer =
-        MutableStateFlow<TransferState?>(null)
+    val transfer = MutableStateFlow<TransferState?>(null)
 
     data class TransferState(val done: Int, val total: Int, val matched: Int, val label: String)
 
@@ -147,15 +171,21 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         require(service in setOf(Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE))
         notice.value = "Проверяем аккаунт · " + Sources.title(service)
         withContext(Dispatchers.IO) {
-            val api: MusicProvider = when (service) {
-                Sources.SOUNDCLOUD, Sources.SPOTIFY -> browserProvider(c, service, payload.trim())
-                Sources.YOUTUBE -> YouTubeMusic(payload.trim())
-                else -> return@withContext
-            }
+            val api: MusicProvider =
+                when (service) {
+                    Sources.SOUNDCLOUD,
+                    Sources.SPOTIFY -> browserProvider(c, service, payload.trim())
+                    Sources.YOUTUBE -> YouTubeMusic(payload.trim())
+                    else -> return@withContext
+                }
             val uid = api.account()
             val account = c.getSharedPreferences("account", 0)
             val previous = account.getString("uid:$service", null)
-            if (previous != null && previous != uid && !(api is YouTubeMusic && api.containsSessionKey(previous)))
+            if (
+                previous != null &&
+                    previous != uid &&
+                    !(api is YouTubeMusic && api.containsSessionKey(previous))
+            )
                 throw LoginFailure("Медиатека связана с другим аккаунтом")
             if (api is YouTubeMusic) api.verifyConnection()
             ensureActive()
@@ -213,13 +243,15 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         premiumJob?.cancel()
         premiumJob = task {
             if (Sources.SPOTIFY !in services.value) return@task
-            val premium = withContext(Dispatchers.IO) {
-                (repo.provider(Sources.SPOTIFY) as Spotify).premium()
-            }
+            val premium =
+                withContext(Dispatchers.IO) {
+                    (repo.provider(Sources.SPOTIFY) as Spotify).premium()
+                }
             if (Sources.SPOTIFY !in services.value) return@task
             spotifyPremium.value = premium
             privatePrefs().edit { putString("spPremium", premium?.toString() ?: "unknown") }
-            spotifyOffer.value = premium == false && !privatePrefs().getBoolean("spOfferDismissed", false)
+            spotifyOffer.value =
+                premium == false && !privatePrefs().getBoolean("spOfferDismissed", false)
         }
     }
 
@@ -231,53 +263,58 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         require(destination in setOf(Sources.YANDEX, Sources.SOUNDCLOUD, Sources.YOUTUBE))
         transfer.value = TransferState(0, 0, 0, "Подготовка")
         try {
-        withContext(Dispatchers.IO) {
-            val sp = repo.provider(Sources.SPOTIFY)
-            val yt = repo.provider(destination)
-            val spUid = sp.account()
-            yt.account()
+            withContext(Dispatchers.IO) {
+                val sp = repo.provider(Sources.SPOTIFY)
+                val yt = repo.provider(destination)
+                val spUid = sp.account()
+                yt.account()
 
-            suspend fun matchOne(origin: Remote): Remote? {
-                val hits = yt.search(TrackMatch.query(origin), 0).songs
-                return TrackMatch.best(origin, hits)
-            }
-
-            var done = 0
-            var matched = 0
-            val likedIds = sp.entries(spUid).keys.toList()
-            val likedRows = sp.details(likedIds)
-            val refs = sp.playlists(spUid)
-            val total = likedRows.size + refs.size
-            transfer.value = TransferState(0, total, 0, "Понравившиеся треки")
-            for (row in likedRows) {
-                val found = matchOne(row)
-                if (found != null) {
-                    matched++
-                    repo.db.withTransaction {
-                        dao.queue(PendingSyncAction(syncKey(destination, found.id), true))
-                        repo.merge(found, true)
-                    }
+                suspend fun matchOne(origin: Remote): Remote? {
+                    val hits = yt.search(TrackMatch.query(origin), 0).songs
+                    return TrackMatch.best(origin, hits)
                 }
-                done++
-                transfer.value = TransferState(done, total, matched, "Понравившиеся треки")
-            }
-            for (ref in refs) {
-                transfer.value = TransferState(done, total, matched, "Плейлист · ${ref.title}")
-                runCatching {
-                    val target = "Spotify · ${ref.title} · ${Sources.title(destination)}"
-                    dao.playlist(Playlist(target))
-                    for (row in sp.playlist(spUid, ref.kind)) {
-                        val found = matchOne(row) ?: continue
-                        val t = repo.merge(found, dao.byRemote(found.id, found.source)?.liked ?: false)
-                        repo.add(target, t.id)
+
+                var done = 0
+                var matched = 0
+                val likedIds = sp.entries(spUid).keys.toList()
+                val likedRows = sp.details(likedIds)
+                val refs = sp.playlists(spUid)
+                val total = likedRows.size + refs.size
+                transfer.value = TransferState(0, total, 0, "Понравившиеся треки")
+                for (row in likedRows) {
+                    val found = matchOne(row)
+                    if (found != null) {
+                        matched++
+                        repo.db.withTransaction {
+                            dao.queue(PendingSyncAction(syncKey(destination, found.id), true))
+                            repo.merge(found, true)
+                        }
                     }
-                }.getOrThrow()
-                done++
+                    done++
+                    transfer.value = TransferState(done, total, matched, "Понравившиеся треки")
+                }
+                for (ref in refs) {
+                    transfer.value = TransferState(done, total, matched, "Плейлист · ${ref.title}")
+                    runCatching {
+                            val target = "Spotify · ${ref.title} · ${Sources.title(destination)}"
+                            dao.playlist(Playlist(target))
+                            for (row in sp.playlist(spUid, ref.kind)) {
+                                val found = matchOne(row) ?: continue
+                                val t =
+                                    repo.merge(
+                                        found,
+                                        dao.byRemote(found.id, found.source)?.liked ?: false,
+                                    )
+                                repo.add(target, t.id)
+                            }
+                        }
+                        .getOrThrow()
+                    done++
+                }
+                repo.scheduleArt()
+                schedule(c)
+                notice.value = "Перенос завершён · совпало $matched из ${likedRows.size}"
             }
-            repo.scheduleArt()
-            schedule(c)
-            notice.value = "Перенос завершён · совпало $matched из ${likedRows.size}"
-        }
         } finally {
             schedule(c)
             transfer.value = null
@@ -341,17 +378,19 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         }
     }
 
-    fun collectRemote(r: io.exempale.provider.Remote) = task {
-        saveRemote(r, false)
-    }
+    fun collectRemote(r: io.exempale.provider.Remote) = task { saveRemote(r, false) }
 
     private suspend fun saveRemote(r: Remote, forceLike: Boolean) {
-        val track = repo.db.withTransaction {
-            val liked = forceLike || dao.byRemote(r.id, r.source)?.liked != true
-            dao.queue(PendingSyncAction(syncKey(r.source, r.id), liked))
-            repo.merge(r, liked)
+        val track =
+            repo.db.withTransaction {
+                val liked = forceLike || dao.byRemote(r.id, r.source)?.liked != true
+                dao.queue(PendingSyncAction(syncKey(r.source, r.id), liked))
+                repo.merge(r, liked)
+            }
+        if (track.liked) {
+            Audio.engine?.markLike(track)
+            enqueuePriority(repo, track)
         }
-        if (track.liked) { Audio.engine?.markLike(track); enqueuePriority(repo, track) }
         schedule(c)
     }
 
@@ -362,8 +401,11 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         playlists.value = emptyList()
         val api = repo.provider(source)
         val rows = api.playlists(api.account())
-        if (playlistSource.value != source ||
-            (if (source == Sources.YANDEX) !authenticated.value else source !in services.value)) return@task
+        if (
+            playlistSource.value != source ||
+                (if (source == Sources.YANDEX) !authenticated.value else source !in services.value)
+        )
+            return@task
         playlists.value = rows
         if (playlists.value.isEmpty()) notice.value = "Нет плейлистов"
     }
@@ -375,9 +417,11 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         notice.value = "В плейлисте · $count"
     }
 
-    val updater = ReleaseUpdater(repo.context,viewModelScope)
+    val updater = ReleaseUpdater(repo.context, viewModelScope)
     val telegram = TelegramLogin(repo.context)
-    val c get() = repo.context
+    val c
+        get() = repo.context
+
     val dao = repo.dao
 
     fun <T> Flow<T>.live(initial: T) = stateIn(viewModelScope, SharingStarted.Eagerly, initial)
@@ -400,11 +444,20 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         artistLookup?.cancel()
         artistLookup = task {
             val remote = track.remote
-            val credit = if (id == null && remote != null) {
-                try { repo.searchProvider(track.source).details(listOf(remote)).firstOrNull()?.performers
-                    ?.firstOrNull { it.name.equals(name, true) } }
-                catch (e: Exception) { currentCoroutineContext().ensureActive(); null }
-            } else null
+            val credit =
+                if (id == null && remote != null) {
+                    try {
+                        repo
+                            .searchProvider(track.source)
+                            .details(listOf(remote))
+                            .firstOrNull()
+                            ?.performers
+                            ?.firstOrNull { it.name.equals(name, true) }
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        null
+                    }
+                } else null
             artistView.value = credit ?: Performer(id, name, null, track.source)
         }
     }
@@ -485,7 +538,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             p.isPlaying ||
                 p.playWhenReady &&
                     p.playbackState == androidx.media3.common.Player.STATE_BUFFERING -> p.pause()
-            p.mediaItemCount == 0 -> if (Audio.engine?.resumeArtistWave() != true) wave(0)
+            p.mediaItemCount == 0 -> if (Audio.engine?.resumeStation() != true) wave(0)
             p.currentMediaItem?.mediaId == LIVE_ID -> radioPlay(null)
             else -> {
                 if (p.playbackState == androidx.media3.common.Player.STATE_ENDED)
@@ -501,8 +554,9 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     internal fun radioLike(song: AirSong, choose: (List<Remote>) -> Unit = {}) = task {
         val matchesInLibrary = songs.value.filter { song.matches(it.track.title, it.track.artist) }
-        val existing = matchesInLibrary.firstOrNull { it.track.liked }
-            ?: matchesInLibrary.firstOrNull { it.track.remote != null || it.path != null }
+        val existing =
+            matchesInLibrary.firstOrNull { it.track.liked }
+                ?: matchesInLibrary.firstOrNull { it.track.remote != null || it.path != null }
         if (existing != null) {
             repo.like(existing.track)
             schedule(c)
@@ -527,19 +581,20 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             if (current != null && current.state !in setOf("Ошибка", "Готово")) return@withContext
             Vault(c, "podcast-$id").save(ep.url)
             dao.saveTask(DownloadTask(id, "В очереди"))
-            WorkManager.getInstance(c).enqueueUniqueWork(
-                "podcast-$id",
-                ExistingWorkPolicy.REPLACE,
-                OneTimeWorkRequestBuilder<PodcastFetch>()
-                    .setInputData(androidx.work.workDataOf("id" to id))
-                    .setConstraints(
-                        androidx.work.Constraints.Builder()
-                            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
-                            .setRequiresStorageNotLow(true)
-                            .build()
-                    )
-                    .build(),
-            )
+            WorkManager.getInstance(c)
+                .enqueueUniqueWork(
+                    "podcast-$id",
+                    ExistingWorkPolicy.REPLACE,
+                    OneTimeWorkRequestBuilder<PodcastFetch>()
+                        .setInputData(androidx.work.workDataOf("id" to id))
+                        .setConstraints(
+                            androidx.work.Constraints.Builder()
+                                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                                .setRequiresStorageNotLow(true)
+                                .build()
+                        )
+                        .build(),
+                )
         }
     }
 
@@ -555,30 +610,44 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     internal fun radioPlay(episode: Episode?) {
         val local = episode?.let { podcastFile(c, it.id).takeIf { f -> f.exists() } }
-        val meta = androidx.media3.common.MediaMetadata.Builder()
-            .setTitle(episode?.name ?: "MEDVED RADIO")
-            .setArtist(episode?.date ?: "Прямой эфир")
-            .setArtworkUri(episode?.art?.let { it.toUri() })
-            .setExtras(durationMetadata(episode?.ms ?: 0L)).build()
-        val item = androidx.media3.common.MediaItem.Builder()
-            .setMediaId(episode?.id ?: LIVE_ID)
-            .setUri(
-                local?.let { android.net.Uri.fromFile(it) }
-                    ?: (episode?.url ?: LIVE_URL).toUri()
-            )
-            .setMediaMetadata(meta).build()
+        val meta =
+            androidx.media3.common.MediaMetadata.Builder()
+                .setTitle(episode?.name ?: "MEDVED RADIO")
+                .setArtist(episode?.date ?: "Прямой эфир")
+                .setArtworkUri(episode?.art?.let { it.toUri() })
+                .setExtras(durationMetadata(episode?.ms ?: 0L))
+                .build()
+        val item =
+            androidx.media3.common.MediaItem.Builder()
+                .setMediaId(episode?.id ?: LIVE_ID)
+                .setUri(
+                    local?.let { android.net.Uri.fromFile(it) }
+                        ?: (episode?.url ?: LIVE_URL).toUri()
+                )
+                .setMediaMetadata(meta)
+                .build()
         controller.value?.repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
-        playMedia(listOf(item), source=if (episode==null) "Радио" else "Подкасты", position=episode?.let { c.getSharedPreferences("podcast_positions",0).getLong(it.id,0L).coerceIn(0L,(it.ms-1).coerceAtLeast(0L)) } ?: 0L)
+        playMedia(
+            listOf(item),
+            source = if (episode == null) "Радио" else "Подкасты",
+            position =
+                episode?.let {
+                    c.getSharedPreferences("podcast_positions", 0)
+                        .getLong(it.id, 0L)
+                        .coerceIn(0L, (it.ms - 1).coerceAtLeast(0L))
+                } ?: 0L,
+        )
     }
 
     internal suspend fun radioHistory(song: AirSong, chooseEpisode: (List<Episode>) -> Unit) {
         val ticket = ++generation
         val stationId = song.stationId
-        val url = try {
-            stationId?.let { medved("tracks/$it").stationAudio() }
-        } catch (_: java.io.FileNotFoundException) {
-            null
-        }
+        val url =
+            try {
+                stationId?.let { medved("tracks/$it").stationAudio() }
+            } catch (_: java.io.FileNotFoundException) {
+                null
+            }
         currentCoroutineContext().ensureActive()
         if (ticket != generation) return
         if (url == null) {
@@ -593,21 +662,25 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 }
                 return
             }
-            val local = (songs.value + device.value).firstOrNull {
-                it.path != null && song.matches(it.track.title, it.track.artist)
-            }
+            val local =
+                (songs.value + device.value).firstOrNull {
+                    it.path != null && song.matches(it.track.title, it.track.artist)
+                }
             if (local != null) {
                 play(listOf(local), source = "Радио")
                 return
             }
             for (source in connectedSyncSources(c)) {
-                val match = try {
-                    repo.provider(source).search(song.query).songs.firstOrNull { song.matches(it.title, it.artist) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
+                val match =
+                    try {
+                        repo.provider(source).search(song.query).songs.firstOrNull {
+                            song.matches(it.title, it.artist)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
                 if (ticket != generation) return
                 val item = match?.let { streamItem(repo, it) }
                 if (ticket != generation) return
@@ -619,17 +692,19 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             notice.value = "У станции нет демо, точную запись найти не удалось"
             return
         }
-        val item = androidx.media3.common.MediaItem.Builder()
-            .setMediaId("stream-medved-track-$stationId")
-            .setUri(url)
-            .setMediaMetadata(
-                androidx.media3.common.MediaMetadata.Builder()
-                    .setTitle(song.title)
-                    .setArtist(song.artist)
-                    .setAlbumTitle("MEDVED RADIO · Демо")
-                    .setArtworkUri(song.art?.let { it.toUri() })
-                    .build()
-            ).build()
+        val item =
+            androidx.media3.common.MediaItem.Builder()
+                .setMediaId("stream-medved-track-$stationId")
+                .setUri(url)
+                .setMediaMetadata(
+                    androidx.media3.common.MediaMetadata.Builder()
+                        .setTitle(song.title)
+                        .setArtist(song.artist)
+                        .setAlbumTitle("MEDVED RADIO · Демо")
+                        .setArtworkUri(song.art?.let { it.toUri() })
+                        .build()
+                )
+                .build()
         playMedia(listOf(item), source = "Радио")
     }
 
@@ -664,24 +739,38 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     val youtubePage = MutableStateFlow<String?>(null)
 
-    fun playRemoteSong(song: Song, source:String="Медиатека") = task {
+    fun playRemoteSong(song: Song, source: String = "Медиатека") = task {
         val t = song.track
         val remote = t.remote ?: return@task
         val ticket = ++generation
         val item =
             streamItem(
                 repo,
-                Remote(remote, t.title, t.artist, t.album, t.art, t.ms, t.genre, t.year, null, emptyList(), t.source),
+                Remote(
+                    remote,
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.art,
+                    t.ms,
+                    t.genre,
+                    t.year,
+                    null,
+                    emptyList(),
+                    t.source,
+                ),
             )
         if (ticket != generation) return@task
-        if (item != null) playMedia(listOf(item), source=source)
+        if (item != null) playMedia(listOf(item), source = source)
         else if (t.source == Sources.YOUTUBE) youtubePage.value = remote
         else notice.value = "Не удалось получить аудиопоток"
     }
 
     fun playMatch(r: Remote) {
         val match =
-            songs.value.firstOrNull { it.track.source == r.source && it.track.remote == r.id && it.path != null }
+            songs.value.firstOrNull {
+                it.track.source == r.source && it.track.remote == r.id && it.path != null
+            }
                 ?: songs.value.singleOrNull {
                     it.path != null && matches(it.track, r.title, r.artist, r.ms)
                 }
@@ -744,8 +833,14 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 throw e
             } catch (e: Exception) {
                 notice.value =
-                    if (e is LoginFailure || e is ProviderException || e.javaClass.simpleName == "HttpException") failure(e)
-                    else if (e is java.io.IOException) failure(e) else "Ошибка · " + e.javaClass.simpleName
+                    if (
+                        e is LoginFailure ||
+                            e is ProviderException ||
+                            e.javaClass.simpleName == "HttpException"
+                    )
+                        failure(e)
+                    else if (e is java.io.IOException) failure(e)
+                    else "Ошибка · " + e.javaClass.simpleName
             }
         }
 
@@ -778,14 +873,16 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
 
     private var generation = 0
 
-    fun seededWave(tracks:List<Song>, title:String) {
-        if(tracks.isEmpty()) return
-        val ticket=++generation
+    fun seededWave(tracks: List<Song>, title: String) {
+        if (tracks.isEmpty()) return
+        val ticket = ++generation
         ready {
-            if(ticket==generation){
-                Audio.engine?.namedProfile=title
-                val src = tracks.first().track.takeIf { it.remote != null }?.source ?: profile.value.source
-                Audio.engine?.startWave(profile.value.copy(source = src),-2,seeds=tracks)
+            if (ticket == generation) {
+                Audio.engine?.namedProfile = title
+                val src =
+                    tracks.first().track.takeIf { it.remote != null }?.source
+                        ?: profile.value.source
+                Audio.engine?.startWave(profile.value.copy(source = src), -2, seeds = tracks)
             }
         }
     }
@@ -793,59 +890,79 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     fun artistWave(artist: Performer) {
         val current = ++generation
         ready {
-            if (current == generation) Audio.engine?.startWave(profile.value.copy(mode = "ONLINE"), -1, artist)
+            if (current == generation)
+                Audio.engine?.startWave(profile.value.copy(mode = "ONLINE"), -1, artist)
         }
     }
 
     fun yandexWave() {
         val current = ++generation
         ready {
-            if (current == generation) Audio.engine?.startWave(Profile(mode = "ONLINE"), YANDEX_WAVE)
+            if (current == generation)
+                Audio.engine?.startWave(Profile(mode = "ONLINE"), YANDEX_WAVE)
         }
     }
 
     fun wave(mix: Int, chosen: Profile = profile.value) {
         val current = ++generation
         ready {
-            if (generation == current) { Audio.engine?.namedProfile=profiles.value.entries.firstOrNull { it.value==chosen }?.key; Audio.engine?.startWave(chosen, mix) }
+            if (generation == current) {
+                Audio.engine?.namedProfile =
+                    profiles.value.entries.firstOrNull { it.value == chosen }?.key
+                Audio.engine?.startWave(chosen, mix)
+            }
         }
     }
 
     fun playLocalSearch(text: String) {
         val ticket = ++generation
         task {
-            val matches = withContext(Dispatchers.Default) {
-                val query = text.trim().take(256)
-                repo.playable.first().filter { it.path != null && it.track.matchesMediaSearch(query) }
-            }
+            val matches =
+                withContext(Dispatchers.Default) {
+                    val query = text.trim().take(256)
+                    repo.playable.first().filter {
+                        it.path != null && it.track.matchesMediaSearch(query)
+                    }
+                }
             if (ticket != generation) return@task
             if (matches.isEmpty()) notice.value = "В медиатеке нет подходящих файлов"
             else play(matches, source = "Поиск Android")
         }
     }
 
-    fun play(items: List<Song>, start: Int = 0, wave: Boolean = false, source:String="Медиатека") =
-        playMedia(items.map { it.item() }, start, wave,source)
+    fun play(
+        items: List<Song>,
+        start: Int = 0,
+        wave: Boolean = false,
+        source: String = "Медиатека",
+    ) = playMedia(items.map { it.item() }, start, wave, source)
 
     private var playlistJob: Job? = null
 
-    fun playPlaylist(rows: List<Song>, start: Int, source: String = "Медиатека", ordered: Boolean = false) {
+    fun playPlaylist(
+        rows: List<Song>,
+        start: Int,
+        source: String = "Медиатека",
+        ordered: Boolean = false,
+    ) {
         if (start !in rows.indices) return
         playlistJob?.cancel()
         val ticket = ++generation
         ready { controller ->
             if (ticket != generation) return@ready
             playlistJob = task {
-                suspend fun resolve(song: Song) = when {
-                    song.path != null -> song.item()
-                    song.track.remote != null -> streamItem(repo, song.track.asRemote())
-                    else -> null
-                }
+                suspend fun resolve(song: Song) =
+                    when {
+                        song.path != null -> song.item()
+                        song.track.remote != null -> streamItem(repo, song.track.asRemote())
+                        else -> null
+                    }
                 val first = resolve(rows[start])
                 if (ticket != generation) return@task
                 if (first == null) {
                     val track = rows[start].track
-                    if (track.source == Sources.YOUTUBE && track.remote != null) youtubePage.value = track.remote
+                    if (track.source == Sources.YOUTUBE && track.remote != null)
+                        youtubePage.value = track.remote
                     else notice.value = "Трек недоступен"
                     return@task
                 }
@@ -859,27 +976,35 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 controller.prepare()
                 controller.play()
                 for (chunk in rows.drop(start + 1).chunked(4)) {
-                    while (ticket == generation && controller.isConnected &&
-                        controller.mediaItemCount - controller.currentMediaItemIndex > 6) delay(1000)
+                    while (
+                        ticket == generation &&
+                            controller.isConnected &&
+                            controller.mediaItemCount - controller.currentMediaItemIndex > 6
+                    ) delay(1000)
                     if (ticket != generation || !controller.isConnected) return@task
                     val next = coroutineScope {
-                        chunk.map { song ->
-                            async {
-                                try {
-                                    resolve(song)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                    null // One unavailable track must not stop the rest of the queue.
+                        chunk
+                            .map { song ->
+                                async {
+                                    try {
+                                        resolve(song)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        null // One unavailable track must not stop the rest of the
+                                             // queue.
+                                    }
                                 }
                             }
-                        }.awaitAll().filterNotNull()
+                            .awaitAll()
+                            .filterNotNull()
                     }
                     if (ticket != generation || !controller.isConnected) return@task
                     if (next.isEmpty()) continue
                     val end = controller.mediaItemCount
-                    val resume = controller.playbackState == androidx.media3.common.Player.STATE_ENDED &&
-                        controller.playWhenReady
+                    val resume =
+                        controller.playbackState == androidx.media3.common.Player.STATE_ENDED &&
+                            controller.playWhenReady
                     controller.addMediaItems(next)
                     if (resume) controller.seekToDefaultPosition(end)
                 }
@@ -891,7 +1016,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         items: List<androidx.media3.common.MediaItem>,
         start: Int = 0,
         wave: Boolean = false,
-        source:String="Медиатека",
+        source: String = "Медиатека",
         position: Long = 0L,
     ) {
         if (!wave) {
@@ -904,7 +1029,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         }
         ready { p ->
             if (!wave) Audio.engine?.configureWave(null, 0)
-            Audio.engine?.playbackSource=source
+            Audio.engine?.playbackSource = source
             p.setMediaItems(items, start.coerceIn(items.indices), position)
             p.prepare()
             p.play()
