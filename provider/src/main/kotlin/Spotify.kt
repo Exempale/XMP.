@@ -40,7 +40,8 @@ object SpotifyBridge {
  * медиатеки нужна своя сессия. Управление воспроизведением не используется: плеер Spotify
  * недоступен на устройстве XMP.
  */
-class Spotify internal constructor(private val spDc: String, testing: OkHttpClient?) : MusicProvider {
+class Spotify internal constructor(private val spDc: String, testing: OkHttpClient?, private val oauth: (suspend (Boolean) -> String)? = null) : MusicProvider {
+    constructor(tokens: suspend (Boolean) -> String) : this("", null, tokens)
     constructor(spDc: String) : this(spDc, null)
 
     companion object {
@@ -67,7 +68,8 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
     private var cachedUntil: Long = 0
 
     /** Токен веб-плеера: новый эндпоинт /api/token, при его отсутствии — старый get_access_token. */
-    private suspend fun accessToken(): String = withContext(Dispatchers.IO) {
+    private suspend fun accessToken(refresh: Boolean = false): String = withContext(Dispatchers.IO) {
+        oauth?.let { return@withContext it(refresh) }
         tokenMutex.withLock {
             val now = System.currentTimeMillis()
             cachedToken?.takeIf { now < cachedUntil }?.let { return@withContext it }
@@ -120,7 +122,7 @@ class Spotify internal constructor(private val spDc: String, testing: OkHttpClie
                 var result: JsonElement? = null
                 val request =
                     build((API).toHttpUrl().newBuilder())
-                        .header("Authorization", "Bearer ${accessToken()}")
+                        .header("Authorization", "Bearer ${accessToken(refreshed)}")
                         .build()
                 client.newCall(request).execute().use { r ->
                     val body = requireNotNull(r.body).string()

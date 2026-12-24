@@ -12,7 +12,14 @@ android {
  namespace="io.exempale.xmp"
  compileSdk=36
  defaultConfig {
-    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=36; versionCode=59; versionName="0.59"
+    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=36; versionCode=60; versionName="0.60"
+    for (field in listOf("SPOTIFY_ID", "SOUNDCLOUD_ID", "SOUNDCLOUD_TOKEN_URL")) {
+        val key = "XMP_" + field.replace("_ID", "_CLIENT_ID")
+        val value = providers.gradleProperty(key).orElse(providers.environmentVariable(key)).orNull.orEmpty().trim()
+        require(value.matches(Regex("[a-zA-Z0-9_:/.-]*")))
+        buildConfigField("String", field, "\"" + value + "\"")
+    }
+    manifestPlaceholders["appAuthRedirectScheme"]="io.exempale.xmp"
     manifestPlaceholders["YANDEX_CLIENT_ID"]=yandexId.ifBlank{"unconfiguredxmp"}
     buildConfigField("boolean","LOGIN_ENABLED",yandexId.isNotBlank().toString())
  }
@@ -26,6 +33,7 @@ dependencies {
  implementation(project(":librespot"))
  implementation(platform(libs.bom))
  implementation(libs.activity)
+ implementation("net.openid:appauth:0.11.1")
  implementation(libs.material)
  implementation(libs.icons)
  implementation(libs.life)

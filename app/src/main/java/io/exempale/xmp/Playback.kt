@@ -144,7 +144,7 @@ suspend fun streamItem(
             .setArtist(r.artist)
             .setGenre(r.genre)
             .setAlbumTitle(r.album)
-            .setArtworkUri(r.cover?.let { Uri.parse(it) })
+            .setArtworkUri(r.cover?.let { if (it.startsWith("/")) Uri.fromFile(File(it)) else Uri.parse(it) })
             .build()
     return MediaItem.Builder()
         .setMediaId(requireNotNull(trackKey(r.source, r.id)))
@@ -839,6 +839,25 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     private fun carCallback() =
         object : MediaLibrarySession.Callback {
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                if (!session.isMediaNotificationController(controller) && !controller.isTrusted)
+                    return super.onConnect(session, controller)
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(
+                        MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                            .buildUpon().add(likeCommand).build()
+                    ).build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession, controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand, args: android.os.Bundle,
+            ): com.google.common.util.concurrent.ListenableFuture<SessionResult> {
+                if (customCommand != likeCommand) return super.onCustomCommand(session, controller, customCommand, args)
+                widgetLike()
+                return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+
             private fun folder(id: String, title: String) =
                 MediaItem.Builder()
                     .setMediaId(id)
@@ -1100,6 +1119,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             var first = true
             repo.playable.collect { list ->
                 songs = list
+                refreshCustomArt()
                 if (rmsTarget != null) gain()
                 val active = activeProfile
                 if (
@@ -1221,6 +1241,31 @@ class Playback : MediaLibraryService(), Player.Listener {
                     (parsed != null && it.track.source == parsed.first && it.track.remote == parsed.second)
             }
             ?.track
+    }
+
+    private val likeCommand = SessionCommand("io.exempale.xmp.LIKE", android.os.Bundle.EMPTY)
+    private var lastHeart: Boolean? = null
+
+    private fun notificationLiked(radio: Boolean) =
+        currentTrack()?.liked == true || (radio && radioSong?.let { song -> songs.any { it.track.liked && song.matches(it.track.title, it.track.artist) } } == true)
+
+    private fun updateHeart() {
+        val key = player.currentMediaItem?.mediaId
+        val radio = key == LIVE_ID
+        val track = currentTrack()
+        val liked = if (key == null || (if (radio) radioSong == null else track == null && parseTrackKey(key) == null))
+            null else notificationLiked(radio)
+        if (lastHeart == liked) return
+        lastHeart = liked
+        session.setMediaButtonPreferences(
+            if (liked == null) emptyList() else listOf(
+                CommandButton.Builder(if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
+                    .setDisplayName(if (liked) "Убрать из избранного" else "В избранное")
+                    .setSessionCommand(likeCommand)
+                    .setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW)
+                    .build()
+            )
+        )
     }
 
     fun widgetLike() {
@@ -1346,6 +1391,7 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
+        if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) refreshCustomArt()
         watchRadio(player.currentMediaItem?.mediaId == LIVE_ID && player.isPlaying)
         if (
             blendDeck != null &&
@@ -1417,8 +1463,19 @@ class Playback : MediaLibraryService(), Player.Listener {
             }
     }
 
+    private fun refreshCustomArt() {
+        val item = player.currentMediaItem ?: return
+        val track = currentTrack() ?: return
+        val art = track.art?.let(::File)?.takeIf { it.name.startsWith("custom-") && it.parentFile == repo.dir } ?: return
+        val metadata = item.mediaMetadata.buildUpon().setArtworkUri(Uri.fromFile(art))
+            .setTitle(track.title).setArtist(track.artist).setAlbumTitle(track.album).build()
+        if (metadata != item.mediaMetadata)
+            player.replaceMediaItem(player.currentMediaItemIndex, item.buildUpon().setMediaMetadata(metadata).build())
+    }
+
     fun updateWidgets(force: Boolean = false, seek: Boolean = false) {
         if (!::player.isInitialized || Audio.engine !== this) return
+        updateHeart()
         val manager = android.appwidget.AppWidgetManager.getInstance(this)
         if (
             listOf(MusicWidget::class.java, CompactWidget::class.java).all {
@@ -1480,7 +1537,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             this,
             player,
             widgetCover,
-            currentTrack()?.liked == true || (radio && radioSong?.let { song -> songs.any { it.track.liked && song.matches(it.track.title, it.track.artist) } } == true),
+            notificationLiked(radio),
             force,
             seek,
             widgetStart?.isActive == true || startJob?.isActive == true,

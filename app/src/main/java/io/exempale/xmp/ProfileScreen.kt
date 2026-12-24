@@ -512,7 +512,7 @@ internal fun ProfileSwitch(label: String, checked: Boolean, change: (Boolean) ->
 // ——— Подключение музыкальных сервисов ———
 
 private fun serviceIntent(vm: Model, service: String) =
-    android.content.Intent(vm.c, ServiceAuthActivity::class.java).putExtra("service", service)
+    android.content.Intent(vm.c, if (service == Sources.YOUTUBE) ServiceAuthActivity::class.java else BrowserLogin::class.java).putExtra("service", service)
 
 @Composable
 internal fun ServicesPanel(vm: Model) {
@@ -527,9 +527,8 @@ internal fun ServicesPanel(vm: Model) {
             val service = result.data?.getStringExtra("service").orEmpty()
             val payload = result.data?.getStringExtra("payload")
             if (payload != null && service.isNotBlank()) vm.connectService(service, payload)
-            else vm.notice.value = "Вход не завершён"
+            else vm.notice.value = result.data?.getStringExtra("error") ?: "Вход не завершён"
         }
-    var spotifyPaste by rememberSaveable { mutableStateOf(false) }
     fun open(service: String) {
         auth.launch(serviceIntent(vm, service))
     }
@@ -557,7 +556,7 @@ internal fun ServicesPanel(vm: Model) {
         ServiceRow(
             Sources.title(Sources.SPOTIFY),
             listOfNotNull(spStatus, status(Sources.SPOTIFY)).joinToString(" · "),
-            { spotifyPaste = true },
+            { open(Sources.SPOTIFY) },
             if (spConnected) ({ vm.disconnectService(Sources.SPOTIFY) }) else null,
         )
         val ytConnected = Sources.YOUTUBE in services
@@ -581,7 +580,6 @@ internal fun ServicesPanel(vm: Model) {
             }
         }
     }
-    if (spotifyPaste) SpotifyPasteDialog(vm) { spotifyPaste = false }
 }
 
 @Composable
@@ -607,39 +605,6 @@ private fun ServiceRow(
 }
 
 @Composable
-private fun SpotifyPasteDialog(vm: Model, close: () -> Unit) {
-    var value by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text("Cookie Spotify") },
-        text = {
-            Column {
-                Text(
-                    "Войдите в spotify.com в браузере на компьютере, скопируйте значение cookie " +
-                        "sp_dc и вставьте сюда. Каталог и медиатека работают без подписки; " +
-                        "для воспроизведения нужен Premium.",
-                    color = Ink,
-                    fontSize = 13.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(value, { value = it }, singleLine = true, label = { Text("sp_dc") })
-            }
-        },
-        confirmButton = {
-            TextButton(
-                {
-                    close()
-                    vm.connectService(Sources.SPOTIFY, value.trim())
-                },
-                enabled = value.isNotBlank(),
-            ) { Text("Подключить") }
-        },
-        dismissButton = { TextButton(close) { Text("Отмена") } },
-    )
-}
-
-/** Предложение переноса коллекции Spotify через YouTube Music при отсутствии Premium. */
-@Composable
 private fun SpotifyOfferDialog(vm: Model) {
     val offer by vm.spotifyOffer.collectAsStateWithLifecycle()
     val services by vm.services.collectAsStateWithLifecycle()
@@ -653,7 +618,7 @@ private fun SpotifyOfferDialog(vm: Model) {
                 val service = result.data?.getStringExtra("service") ?: Sources.YOUTUBE
                 vm.connectService(service, payload, transferAfter = true)
                 vm.dismissSpotifyOffer()
-            } else vm.notice.value = "Вход YouTube Music не завершён"
+            } else vm.notice.value = result.data?.getStringExtra("error") ?: "Вход не завершён"
         }
     if (!offer) return
     AlertDialog(

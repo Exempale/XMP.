@@ -24,7 +24,11 @@ class Soundcloud internal constructor(
     private val clientId: String,
     private val token: String?,
     testing: OkHttpClient?,
+    private val oauth: (suspend (Boolean) -> String)? = null,
 ) : MusicProvider {
+    constructor(tokens: suspend (Boolean) -> String) : this("", null, null, tokens)
+    private val base = if (oauth != null) "https://api.soundcloud.com" else API
+
     constructor(clientId: String, token: String? = null) : this(clientId, token, null)
 
     companion object {
@@ -64,16 +68,29 @@ class Soundcloud internal constructor(
                 .build()
 
     private fun url(path: String, params: Map<String, String> = emptyMap()): Request.Builder {
-        val b = Request.Builder().url((API + path).toHttpUrl().newBuilder()
+        val route = if (oauth == null) path else when (path) {
+            "/search/albums" -> "/playlists"
+            else -> path.removePrefix("/search").replace("/albums", "/playlists")
+        }
+        val b = Request.Builder().url((base + route).toHttpUrl().newBuilder()
             .apply {
-                if (build().queryParameter("client_id") == null) addQueryParameter("client_id", clientId)
+                if (oauth == null && build().queryParameter("client_id") == null) addQueryParameter("client_id", clientId)
                 params.forEach { (k, v) -> addQueryParameter(k, v) }
             }.build())
         return b
     }
 
     private suspend fun call(builder: Request.Builder): JsonElement = withContext(Dispatchers.IO) {
-        client.newCall(builder.build()).execute().use { r ->
+        suspend fun execute(refresh: Boolean): okhttp3.Response {
+            oauth?.let { builder.header("Authorization", "OAuth ${it(refresh)}") }
+            return client.newCall(builder.build()).execute()
+        }
+        val first = execute(false)
+        val response = if (first.code == 401 && oauth != null) {
+            first.close()
+            execute(true)
+        } else first
+        response.use { r ->
             val body = requireNotNull(r.body).string()
             if (r.code == 401) throw ProviderException("Сессия SoundCloud истекла. Войдите снова.")
             if (!r.isSuccessful) throw ProviderException("SoundCloud · HTTP ${r.code}", r.code)
@@ -166,9 +183,9 @@ class Soundcloud internal constructor(
     /** Абсолютный адрес следующей страницы с обязательным client_id. */
     private fun absolute(href: String): Request.Builder {
         val url = href.toHttpUrl()
-        require(url.isHttps && url.host == "api-v2.soundcloud.com")
+        require(url.isHttps && url.host == base.toHttpUrl().host && url.port == 443)
         val b = url.newBuilder()
-        if (b.build().queryParameter("client_id") == null) b.addQueryParameter("client_id", clientId)
+        if (oauth == null && b.build().queryParameter("client_id") == null) b.addQueryParameter("client_id", clientId)
         return Request.Builder().url(b.build())
     }
 
@@ -227,9 +244,9 @@ class Soundcloud internal constructor(
         format.timeZone = TimeZone.getTimeZone("UTC")
         return pages("/me/likes/tracks", mapOf("limit" to "200", "linked_partitioning" to "1"))
             .mapNotNull { item ->
-                val id = item.obj("track")?.let { it.long("id") ?: it.int("id")?.toLong() }?.toString()
+                val id = (item.obj("track") ?: item.takeIf { it.str("kind") == "track" })?.let { it.long("id") ?: it.int("id")?.toLong() }?.toString()
                     ?: return@mapNotNull null
-                val at = item.str("created_at")?.let { t ->
+                val at = item.takeIf { it.obj("track") != null }?.str("created_at")?.let { t ->
                     runCatching { format.parse(t)?.time }.getOrNull()
                 }
                 id to at
@@ -239,7 +256,8 @@ class Soundcloud internal constructor(
 
     override suspend fun change(uid: String, id: String, value: Boolean) {
         require(id.matches(Regex("[0-9]+")))
-        if (value) send("POST", "/me/likes/tracks/$id") else send("DELETE", "/me/likes/tracks/$id")
+        val path = if (oauth == null) "/me/likes/tracks/$id" else "/likes/tracks/$id"
+        send(if (value) "POST" else "DELETE", path)
     }
 
     override suspend fun details(ids: List<String>): List<Remote> =

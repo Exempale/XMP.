@@ -1,6 +1,10 @@
 package io.exempale.xmp
 
 import androidx.activity.compose.*
+import androidx.room.withTransaction
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.core.graphics.drawable.toBitmap
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -283,13 +287,25 @@ fun TrackEditor(vm: Model, all: List<Song>, original: Song, close: () -> Unit) {
     original.let { original ->
         val s = all.find { it.track.id == original.track.id } ?: original
         var t by remember { mutableStateOf(s.track) }
+        var image by rememberSaveable(t.id) { mutableStateOf<android.net.Uri?>(null) }
+        val pick = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+            if (uri != null) image = uri
+        }
+        var saving by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
         var name by remember { mutableStateOf("") }
         var confirm by remember { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { close() },
+            onDismissRequest = { if (!saving) close() },
             title = { Text("Композиция") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
+                    coil.compose.AsyncImage(image ?: t.art, "Обложка", Modifier.size(100.dp).clip(RoundedCornerShape(12.dp)))
+                    TextButton({
+                        pick.launch(androidx.activity.result.PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                    }, enabled = !saving) { Text("Обложка из галереи") }
+                    if (image != null) TextButton({ image = null }, enabled = !saving) { Text("Отменить выбор") }
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Text(
                         "BPM ${s.bpm?:"—"}  ·  Энергия ${s.energy?.let{(it*100).toInt()}?:"—"}  ·  Бас ${s.bass?.let{(it*100).toInt()}?:"—"}"
                     )
@@ -385,24 +401,26 @@ fun TrackEditor(vm: Model, all: List<Song>, original: Song, close: () -> Unit) {
             },
             confirmButton = {
                 TextButton({
+                    val edited = t
+                    val selection = image
+                    saving = true
                     vm.task {
-                        vm.dao.find(t.id)?.let { current ->
-                            vm.dao.put(
-                                t.copy(
-                                    remote = current.remote,
-                                    liked = current.liked,
-                                    art = current.art,
-                                )
-                            )
+                        try {
+                            vm.repo.saveTrackEdit(edited, selection)
+                            vm.repo.add(name.trim(), edited.id)
+                            close()
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            error = "Не удалось сохранить. Проверьте изображение и свободное место."
+                        } finally {
+                            saving = false
                         }
-                        vm.repo.add(name.trim(), t.id)
                     }
-                    close()
-                }) {
+                }, enabled = !saving) {
                     Text("Сохранить")
                 }
             },
-            dismissButton = { TextButton({ close() }) { Text("Назад") } },
+            dismissButton = { TextButton({ close() }, enabled = !saving) { Text("Назад") } },
         )
     }
 }
@@ -533,4 +551,32 @@ fun DotLibraryTitle(modifier: Modifier = Modifier) {
             if (dot == '1') drawCircle(androidx.compose.ui.graphics.Color.White, pitch * .32f, androidx.compose.ui.geometry.Offset((i*6+x+.5f)*pitch,(y+.5f)*pitch))
         } } }
     }
+}
+
+private suspend fun Repository.saveTrackEdit(edited: Track, image: android.net.Uri?) = withContext(Dispatchers.IO) {
+    val dest = image?.let { java.io.File(dir, "custom-${java.util.UUID.randomUUID()}.jpg") }
+    var old: String? = null
+    try {
+        if (dest != null) {
+            val result = coil.Coil.imageLoader(context).execute(
+                coil.request.ImageRequest.Builder(context).data(image).allowHardware(false)
+                    .size(1400).build()
+            ) as coil.request.SuccessResult
+            val bitmap = result.drawable.toBitmap()
+            dest.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 94, it)) }
+        }
+        db.withTransaction {
+            val current = checkNotNull(dao.find(edited.id))
+            old = current.art
+            dao.put(current.copy(title = edited.title, artist = edited.artist, album = edited.album,
+                genre = edited.genre, language = edited.language, mood = edited.mood,
+                popularity = edited.popularity, vocals = edited.vocals, banned = edited.banned,
+                art = dest?.path ?: current.art))
+        }
+    } catch (e: Exception) {
+        if (e !is kotlinx.coroutines.CancellationException) dest?.delete()
+        throw e
+    }
+    if (dest != null) old?.let { java.io.File(it) }
+        ?.takeIf { it.parentFile == dir && it.name.matches(Regex("custom-[a-f0-9-]{36}[.]jpg")) }?.delete()
 }

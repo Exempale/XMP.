@@ -93,18 +93,10 @@ suspend fun Repository.provider(source: String = "ya"): MusicProvider =
                 val token = Vault(context).read() ?: throw LoginFailure("Сначала войдите в Яндекс Музыку")
                 cachedProvider?.takeIf { it.first == token }?.second
                     ?: Yandex(token).also { cachedProvider = token to it }
-            }            "sc" -> {
-                cachedServices.getOrPut(source) {
-                    val saved = Vault(context, "sc").read() ?: throw LoginFailure("Подключите SoundCloud в профиле")
-                    val parts = saved.split('\n', limit = 2)
-                    val clientId = parts.getOrNull(0).orEmpty()
-                    val token = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
-                    Soundcloud(clientId, token)
-                }
             }
-            "sp" -> cachedServices.getOrPut(source) {
-                val cookie = Vault(context, "sp").read() ?: throw LoginFailure("Подключите Spotify в профиле")
-                Spotify(cookie)
+            "sc", "sp" -> cachedServices.getOrPut(source) {
+                val saved = Vault(context, source).read() ?: throw LoginFailure("Подключите сервис в профиле")
+                browserProvider(context, source, saved)
             }
             "yt" -> cachedServices.getOrPut(source) {
                 val cookie = Vault(context, "yt").read() ?: throw LoginFailure("Подключите YouTube Music в профиле")

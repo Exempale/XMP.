@@ -134,17 +134,10 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 .toSet()
     }
 
-    /** payload: SoundCloud — "clientId\ntoken", Spotify — sp_dc, YouTube Music — cookie. */
     fun connectService(service: String, payload: String, transferAfter: Boolean = false) = task {
         withContext(Dispatchers.IO) {
             val api: MusicProvider = when (service) {
-                Sources.SOUNDCLOUD -> {
-                    val parts = payload.split('\n', limit = 2)
-                    if (parts.firstOrNull().isNullOrBlank() || parts.getOrNull(1).isNullOrBlank())
-                        throw LoginFailure("Не найден токен SoundCloud")
-                    Soundcloud(parts[0], parts[1])
-                }
-                Sources.SPOTIFY -> Spotify(payload.trim())
+                Sources.SOUNDCLOUD, Sources.SPOTIFY -> browserProvider(c, service, payload.trim())
                 Sources.YOUTUBE -> YouTubeMusic(payload.trim())
                 else -> return@withContext
             }
@@ -156,7 +149,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             if (api is YouTubeMusic) api.verifyConnection()
             account.edit().putString("uid:$service", uid).apply()
             if (service == Sources.SPOTIFY) SpotifyBridge.audio?.disconnect()
-            Vault(c, service).save(payload.trim())
+            synchronized(Vault::class.java) { Vault(c, service).save(payload.trim()) }
             privatePrefs().edit().putBoolean("svc-$service", true).apply()
             resetProviders()
             refreshServices()
@@ -171,7 +164,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         if (service == Sources.SPOTIFY && controller.value?.currentMediaItem?.mediaId?.startsWith("sp-") == true)
             controller.value?.pause()
         withContext(Dispatchers.IO) {
-            Vault(c, service).clear()
+            synchronized(Vault::class.java) { Vault(c, service).clear() }
             privatePrefs().edit().putBoolean("svc-$service", false).apply()
             if (service == Sources.SPOTIFY) {
                 SpotifyBridge.audio?.disconnect()

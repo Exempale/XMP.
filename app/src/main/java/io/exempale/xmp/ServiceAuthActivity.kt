@@ -3,8 +3,6 @@ package io.exempale.xmp
 import android.annotation.SuppressLint
 import android.os.Bundle
 import android.webkit.CookieManager
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -19,9 +17,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,18 +25,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.exempale.provider.Sources
 
-/**
- * Вход в SoundCloud и YouTube Music через WebView, как рекомендуют SoundcloudPy и ytmusicapi:
- * после входа пользователя перехватываются client_id и oauth_token SoundCloud либо cookie
- * сессии music.youtube.com (SAPISID), из которых собирается авторизация внутреннего API.
- */
 class ServiceAuthActivity : ComponentActivity() {
     private val service by lazy { intent.getStringExtra("service").orEmpty() }
     private val watchId by lazy {
         intent.getStringExtra("watchId")?.takeIf { service == Sources.YOUTUBE && it.matches(Regex("[A-Za-z0-9_-]{11}")) }
     }
-    private var soundcloudClientId by mutableStateOf<String?>(null)
-
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,7 +47,6 @@ class ServiceAuthActivity : ComponentActivity() {
             ) {
                 Text(
                     when (service) {
-                        Sources.SOUNDCLOUD -> "Вход в SoundCloud"
                         Sources.YOUTUBE -> if (watchId == null) "Вход в YouTube Music" else "YouTube Music"
                         else -> "Вход"
                     },
@@ -68,7 +55,7 @@ class ServiceAuthActivity : ComponentActivity() {
                     fontSize = 17.sp,
                 )
                 Button(
-                    { finish() },
+                    { complete() },
                     colors = ButtonDefaults.buttonColors(containerColor = Ruby),
                 ) {
                     Text("Готово")
@@ -76,7 +63,6 @@ class ServiceAuthActivity : ComponentActivity() {
             }
             if (watchId == null) Text(
                 when (service) {
-                    Sources.SOUNDCLOUD -> "Войдите, затем нажмите «Готово»"
                     Sources.YOUTUBE -> "Войдите в аккаунт Google, затем нажмите «Готово»"
                     else -> ""
                 },
@@ -91,22 +77,8 @@ class ServiceAuthActivity : ComponentActivity() {
                         settings.domStorageEnabled = true
                         if (watchId != null) settings.mediaPlaybackRequiresUserGesture = false
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        webViewClient =
-                            object : WebViewClient() {
-                                // client_id веб-клиента SoundCloud живёт в адресах api-v2.
-                                override fun shouldInterceptRequest(
-                                    view: WebView,
-                                    request: WebResourceRequest,
-                                ): WebResourceResponse? {
-                                    if (request.url.host == "api-v2.soundcloud.com") {
-                                        request.url.getQueryParameter("client_id")?.let {
-                                            soundcloudClientId = it
-                                        }
-                                    }
-                                    return null
-                                }
-                            }
-                        loadUrl(watchId?.let { "https://music.youtube.com/watch?v=$it" } ?: loginUrl(service))
+                        webViewClient = WebViewClient()
+                        loadUrl(watchId?.let { "https://music.youtube.com/watch?v=$it" } ?: "https://music.youtube.com/")
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -115,7 +87,7 @@ class ServiceAuthActivity : ComponentActivity() {
         }
     }
 
-    override fun finish() {
+    private fun complete() {
         val payload = if (watchId == null) capture() else null
         if (payload != null) {
             intent.putExtra("payload", payload)
@@ -130,17 +102,6 @@ class ServiceAuthActivity : ComponentActivity() {
     private fun capture(): String? {
         val manager = CookieManager.getInstance()
         return when (service) {
-            Sources.SOUNDCLOUD -> {
-                val clientId = soundcloudClientId
-                val jar = manager.getCookie("https://soundcloud.com").orEmpty()
-                val token =
-                    jar.split(";")
-                        .map { it.trim() }
-                        .firstOrNull { it.startsWith("oauth_token=") }
-                        ?.substringAfter("=")
-                if (clientId.isNullOrBlank()) null
-                else listOf(clientId, token.orEmpty()).joinToString("\n")
-            }
             Sources.YOUTUBE -> {
                 val jar = manager.getCookie("https://music.youtube.com").orEmpty()
                 jar.takeIf { raw ->
@@ -154,10 +115,3 @@ class ServiceAuthActivity : ComponentActivity() {
         }
     }
 }
-
-/** Адрес входа, который пользователь открывает в приложении. */
-private fun loginUrl(service: String) =
-    when (service) {
-        Sources.SOUNDCLOUD -> "https://soundcloud.com/signin"
-        else -> "https://music.youtube.com/"
-    }
