@@ -978,9 +978,21 @@ class Playback : MediaLibraryService(), Player.Listener {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo,
             ): MediaSession.ConnectionResult {
-                if (!session.isMediaNotificationController(controller) && !controller.isTrusted)
-                    return super.onConnect(session, controller)
-                return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                // Недоверенным контроллерам (системная шторка, медиа-капсула) нужны полные
+                // команды плеера: по умолчанию им отдаётся только read-only набор без
+                // play/pause, и пауза из капсулы не срабатывает. Браузинг библиотеки
+                // остаётся доступным только контроллеру уведомления и доверенным.
+                val library =
+                    session.isMediaNotificationController(controller) || controller.isTrusted
+                val builder =
+                    MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                if (!library)
+                    return builder
+                        .setAvailablePlayerCommands(
+                            MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                        )
+                        .build()
+                return builder
                     .setAvailableSessionCommands(
                         MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                             .buildUpon()
