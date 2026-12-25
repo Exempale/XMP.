@@ -24,7 +24,7 @@ internal class RadioSource(private val standard: MediaSource.Factory) :
     override fun createMediaSource(mediaItem: MediaItem): MediaSource =
         when {
             mediaItem.localConfiguration?.uri?.scheme == SPOTIFY_AUDIO_SCHEME -> spotify
-            mediaItem.mediaId == LIVE_ID -> live
+            mediaItem.mediaId.isLiveRadio() -> live
             mediaItem.mediaId.startsWith("stream-medved-track-") -> episodes
             mediaItem.mediaId.startsWith("stream-podcast-") && mediaItem.localConfiguration?.uri?.scheme in listOf("http", "https") -> episodes
             else -> standard

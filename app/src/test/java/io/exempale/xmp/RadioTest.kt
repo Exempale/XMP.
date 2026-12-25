@@ -5,6 +5,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RadioTest {
+    @Test fun liveChannelsUseSeparateStreamsAndMetadata() {
+        val zoomer = Broadcast.ZOOMER
+        assertEquals("https://air.radiomedved.ru/mzr320_main", zoomer.url)
+        assertEquals("now-playing?channel=zoomer", zoomer.nowPath)
+        assertEquals("history?channel=zoomer", zoomer.historyPath)
+        assertEquals("history?channel=medved", Broadcast.MEDVED.historyPath)
+        assertNotEquals(Broadcast.MEDVED.url, zoomer.url)
+        assertEquals(zoomer, zoomer.mediaId.broadcast())
+        assertEquals(Broadcast.MEDVED, LIVE_ID.broadcast())
+    }
+
+    @Test fun onlyLiveStreamsBypassTheCache() {
+        assertTrue("stream-zoomer".isLiveRadio())
+        assertTrue(LIVE_ID.isLiveRadio())
+        assertFalse("stream-medved-track-123".isLiveRadio())
+        assertFalse("stream-podcast-456".isLiveRadio())
+        assertFalse(null.isLiveRadio())
+    }
+
     private fun obj(text: String) = Json.parseToJsonElement(text).jsonObject
 
     @Test

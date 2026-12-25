@@ -341,7 +341,7 @@ fun Mini(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(5.dp))
-                    if (t.id == LIVE_ID) Text("● ЭФИР", color = Red, fontSize = 10.sp)
+                    if (t.id.isLiveRadio()) Text("● ЭФИР", color = Red, fontSize = 10.sp)
                     else Bar(shown.value, 3, false)
                 }
             }

@@ -216,6 +216,7 @@ private fun renderRadioWidget(context: Context, manager: AppWidgetManager, type:
         manager.partiallyUpdateAppWidget(ids, view)
         return
     }
+    view.setTextViewText(R.id.widget_title, state.title)
     view.setTextViewText(R.id.widget_artist, liveSubtitle())
     view.describeButtons(context, state)
     view.setImageViewResource(R.id.widget_play, if (state.playRequested) R.drawable.w_pause else R.drawable.w_play)
@@ -261,12 +262,12 @@ fun renderWidgets(
         }
         val saved = context.getSharedPreferences("widget_state", 0)
         val position = player?.currentPosition?.coerceAtLeast(0) ?: 0L
-        val radio = player?.currentMediaItem?.mediaId == LIVE_ID
+        val radio = player?.currentMediaItem?.mediaId.isLiveRadio()
         val state =
             if (player != null)
                 WidgetState(
                     player.currentMediaItem?.mediaId,
-                    if (radio) "Medved Radio" else player.mediaMetadata.title?.toString() ?: "Моя волна",
+                    if (radio) player.currentMediaItem?.mediaId.broadcast()?.title.orEmpty() else player.mediaMetadata.title?.toString() ?: "Моя волна",
                     if (radio) "Прямой эфир ●"
                     else player.mediaMetadata.artist?.toString()
                         ?: if (starting) "Подготовка волны…" else "Нажмите, чтобы слушать",

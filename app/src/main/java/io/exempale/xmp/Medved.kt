@@ -9,6 +9,17 @@ import kotlinx.serialization.json.*
 
 internal const val LIVE_ID = "stream-medved"
 internal const val LIVE_URL = "https://air.radiomedved.ru/rm320_main"
+internal enum class Broadcast(val channel: String, val mediaId: String, val title: String, val url: String) {
+    MEDVED("medved", LIVE_ID, "MEDVED RADIO", LIVE_URL),
+    ZOOMER("zoomer", "stream-zoomer", "Zoomer Radio", "https://air.radiomedved.ru/mzr320_main");
+
+    val nowPath get() = "now-playing?channel=$channel"
+    val historyPath get() = "history?channel=$channel"
+}
+
+internal fun String?.broadcast() = Broadcast.entries.firstOrNull { it.mediaId == this }
+internal fun String?.isLiveRadio() = broadcast() != null
+
 private const val SITE = "https://www.radiomedved.ru"
 
 internal data class AirSong(
@@ -116,16 +127,16 @@ internal fun JsonObject.hourBuckets() =
 internal val MSK: ZoneId = ZoneId.of("+03:00")
 
 /** Суточная история за дату YYYY-MM-DD; при hour != null сервер отдаёт один московский час. */
-internal suspend fun medvedDay(date: String, hour: Int? = null) =
+internal suspend fun medvedDay(station: Broadcast, date: String, hour: Int? = null) =
     medved(
-        "history?channel=medved&date=$date" +
+        "${station.historyPath}&date=$date" +
             (hour?.let { "&hour=$it" } ?: "") +
             "&limit=200"
     )
         .airRows()
 
-internal suspend fun medvedHours(date: String) =
-    medved("history/hours?channel=medved&date=$date").hourBuckets()
+internal suspend fun medvedHours(station: Broadcast, date: String) =
+    medved("history/hours?channel=${station.channel}&date=$date").hourBuckets()
 
 internal fun JsonObject.shows() =
     rows("items")

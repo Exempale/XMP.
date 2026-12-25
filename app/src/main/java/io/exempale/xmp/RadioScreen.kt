@@ -48,10 +48,10 @@ private fun hourWindow(
 }
 
 /** Часы эфира суток на устройстве: локальный час к числу треков. */
-private suspend fun localBuckets(day: java.time.LocalDate): List<Pair<Int, Int>> {
+private suspend fun localBuckets(station: Broadcast, day: java.time.LocalDate): List<Pair<Int, Int>> {
     val (date, start, end) = dayWindow(day)
     val counts = mutableMapOf<Int, Int>()
-    for ((h, count) in medvedHours(date)) {
+    for ((h, count) in medvedHours(station, date)) {
         val at = java.time.LocalDate.parse(date).atTime(h, 0).atZone(MSK).toInstant()
         if (at >= start && at < end) counts.merge(at.atZone(localZone).hour, count, Int::plus)
     }
@@ -61,16 +61,16 @@ private suspend fun localBuckets(day: java.time.LocalDate): List<Pair<Int, Int>>
 internal data class AirState(val song: AirSong? = null, val failed: Boolean = false)
 
 @Composable
-internal fun radioNow(enabled: Boolean): AirState {
+internal fun radioNow(station: Broadcast, enabled: Boolean): AirState {
     val owner = LocalLifecycleOwner.current
-    var state by remember(enabled) { mutableStateOf(AirState()) }
-    LaunchedEffect(enabled, owner) {
+    var state by remember(station, enabled) { mutableStateOf(AirState()) }
+    LaunchedEffect(station, enabled, owner) {
         if (enabled)
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (isActive) {
                     state =
                         try {
-                            AirState(medved("now-playing?channel=medved").airSong())
+                            AirState(medved(station.nowPath).airSong())
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -91,7 +91,8 @@ internal fun RadioScreen(
     playing: Boolean,
     podcasts: Boolean,
     air: AirState,
-    select: (Boolean) -> Unit,
+    station: Broadcast,
+    select: (Broadcast?) -> Unit,
 ) {
     val now = air.song
     var history by remember { mutableStateOf<List<AirSong>?>(null) }
@@ -111,7 +112,7 @@ internal fun RadioScreen(
                     if (podcasts) shows = medved("podcasts").shows()
                     else {
 
-                        history = medved("history?channel=medved&limit=51").airHistory(now)
+                        history = medved("${station.historyPath}&limit=51").airHistory(now)
                     }
                     error = false
                 } catch (e: CancellationException) {
@@ -149,7 +150,7 @@ internal fun RadioScreen(
         archiveHour = null
         archiveFailed = false
         try {
-            val list = localBuckets(day)
+            val list = localBuckets(station, day)
             buckets = list
             val limit =
                 if (day == java.time.LocalDate.now(localZone)) java.time.LocalTime.now(localZone).hour + 1
@@ -169,7 +170,7 @@ internal fun RadioScreen(
         try {
             val (d, h, window) = hourWindow(day, hour)
             archive =
-                medvedDay(d, h).filter { s ->
+                medvedDay(station, d, h).filter { s ->
                     s.at != null && s.at >= window.first && s.at < window.second
                 }
         } catch (e: CancellationException) {
@@ -270,21 +271,25 @@ internal fun RadioScreen(
                     )
                 }
                 Row(Modifier.fillMaxWidth().background(Panel, CircleShape).padding(4.dp)) {
-                    listOf("Эфир", "Подкасты").forEachIndexed { i, label ->
-                        val selected = podcasts == (i == 1)
+                    listOf("Medved", "Zoomer 18+", "Подкасты").forEachIndexed { i, label ->
+                        val choice = Broadcast.entries.getOrNull(i)
+                        val selected = if (podcasts) choice == null else station == choice
                         Box(
                             Modifier.weight(1f)
                                 .clip(CircleShape)
                                 .background(if (selected) Red else Color.Transparent)
                                 .clickable {
                                     lookup = null
-                                    select(i == 1)
+                                    select(choice)
                                 }
                                 .height(42.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 label,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 fontWeight = FontWeight.Bold,
                                 color = if (selected) Color.White else Ink,
                             )
@@ -301,23 +306,23 @@ internal fun RadioScreen(
                             .padding(14.dp)
                     ) {
                         Text(
-                            "●   ПРЯМОЙ ЭФИР",
+                            "●   " + station.title.uppercase() + " · ЭФИР",
                             color = Red,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 2.sp,
                         )
                         RadioRow(
-                            now?.title ?: "MEDVED RADIO",
+                            now?.title ?: station.title,
                             now?.artist ?: "Слушать онлайн",
                             now?.art,
-                            id == LIVE_ID && playing,
+                            id == station.mediaId && playing,
                             false,
                             favorite = now?.takeUnless { it.isShow }?.let { song -> { vm.radioLike(song) { choices = it } } },
                             liked = now?.let { vm.radioLiked(it, library) } == true,
                         ) {
                             lookup = null
-                            if (id == LIVE_ID && playing) vm.toggle() else vm.radioPlay(null)
+                            if (id == station.mediaId && playing) vm.toggle() else vm.radioPlay(null, station)
                         }
                     }
                     if (air.failed)

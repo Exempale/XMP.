@@ -34,7 +34,7 @@ private val youtubeAlternates by lazy { android.util.LruCache<String, List<Strin
 private const val DURATION_KEY = "xmp.durationMs"
 
 fun Player.displayDuration(fallback: Long = 0L): Long =
-    if (currentMediaItem?.mediaId == LIVE_ID) 0L
+    if (currentMediaItem?.mediaId.isLiveRadio()) 0L
     else
         duration.takeIf { it > 0 }
             ?: currentMediaItem?.mediaMetadata?.extras?.getLong(DURATION_KEY)?.takeIf { it > 0 }
@@ -1404,7 +1404,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                     val interval = if (saving) 5 else 10
                     if (ticks % interval == 0) checkpoint()
                     failures = 0
-                    val live = player.currentMediaItem?.mediaId == LIVE_ID
+                    val live = player.currentMediaItem?.mediaId.isLiveRadio()
                     val widgetTick = if (saving) !live && ticks % 5 == 0 else live || ticks % 2 == 0
                     if (widgetTick && power.isInteractive) updateWidgets()
                     if (++ticks % interval == 0) {
@@ -1441,7 +1441,7 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     private fun updateHeart() {
         val key = player.currentMediaItem?.mediaId
-        val radio = key == LIVE_ID
+        val radio = key.isLiveRadio()
         val track = currentTrack()
         val liked =
             if (
@@ -1502,7 +1502,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                     } else if (key.startsWith("device-")) {
                         val source = songs.find { it.track.id == key }?.path ?: return@launch
                         repo.import(listOf(source.toUri()), false, "♥") {}
-                    } else if (key == LIVE_ID) {
+                    } else if (key.isLiveRadio()) {
                         val song = radioSong ?: return@launch
                         val matches =
                             repo.dao.songs().first().filter {
@@ -1599,7 +1599,7 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) refreshCustomArt()
-        watchRadio(player.currentMediaItem?.mediaId == LIVE_ID && player.isPlaying)
+        watchRadio(player.currentMediaItem?.mediaId.isLiveRadio() && player.isPlaying)
         if (
             blendDeck != null &&
                 events.containsAny(
@@ -1630,13 +1630,16 @@ class Playback : MediaLibraryService(), Player.Listener {
     private var widgetUri: String? = null
 
     // Прямой эфир: текущая песня и её обложка для виджета и лайка из виджета.
+    private var polledStation: Broadcast? = null
     private var radioPoll: Job? = null
     private var radioArtUri: String? = null
     private var radioSong: AirSong? = null
 
     /** Пока играет эфир, опрашивает «сейчас в эфире» и подтягивает обложку трека. */
     private fun watchRadio(active: Boolean) {
-        if (!active) {
+        val station = player.currentMediaItem?.mediaId.broadcast()?.takeIf { active }
+        if (station == null || polledStation != station) {
+            polledStation = station
             radioPoll?.cancel()
             radioPoll = null
             radioSong = null
@@ -1646,20 +1649,21 @@ class Playback : MediaLibraryService(), Player.Listener {
                 widgetCover = null
                 updateWidgets(force = true)
             }
-            return
         }
-        if (radioPoll?.isActive == true) return
+        if (station == null || radioPoll?.isActive == true) return
         radioPoll =
             scope.launch {
-                while (isActive && player.currentMediaItem?.mediaId == LIVE_ID) {
+                while (isActive && player.currentMediaItem?.mediaId == station.mediaId) {
                     val song =
                         try {
-                            medved("now-playing?channel=medved").airSong()
+                            medved(station.nowPath).airSong()
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             null
                         }
+                    ensureActive()
+                    if (player.currentMediaItem?.mediaId != station.mediaId) break
                     radioSong = song
                     if (song?.art != radioArtUri) {
                         radioArtUri = song?.art
@@ -1702,7 +1706,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             }
         )
             return
-        val radio = player.currentMediaItem?.mediaId == LIVE_ID
+        val radio = player.currentMediaItem?.mediaId.isLiveRadio()
         val art = if (radio) null else player.mediaMetadata.artworkUri?.toString()
         if (art != widgetUri) {
             widgetUri = art

@@ -539,7 +539,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 p.playWhenReady &&
                     p.playbackState == androidx.media3.common.Player.STATE_BUFFERING -> p.pause()
             p.mediaItemCount == 0 -> if (Audio.engine?.resumeStation() != true) wave(0)
-            p.currentMediaItem?.mediaId == LIVE_ID -> radioPlay(null)
+            p.currentMediaItem?.mediaId.isLiveRadio() -> radioPlay(null, requireNotNull(p.currentMediaItem?.mediaId.broadcast()))
             else -> {
                 if (p.playbackState == androidx.media3.common.Player.STATE_ENDED)
                     p.seekToDefaultPosition(0)
@@ -608,21 +608,21 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         }
     }
 
-    internal fun radioPlay(episode: Episode?) {
+    internal fun radioPlay(episode: Episode?, station: Broadcast = Broadcast.MEDVED) {
         val local = episode?.let { podcastFile(c, it.id).takeIf { f -> f.exists() } }
         val meta =
             androidx.media3.common.MediaMetadata.Builder()
-                .setTitle(episode?.name ?: "MEDVED RADIO")
+                .setTitle(episode?.name ?: station.title)
                 .setArtist(episode?.date ?: "Прямой эфир")
                 .setArtworkUri(episode?.art?.let { it.toUri() })
                 .setExtras(durationMetadata(episode?.ms ?: 0L))
                 .build()
         val item =
             androidx.media3.common.MediaItem.Builder()
-                .setMediaId(episode?.id ?: LIVE_ID)
+                .setMediaId(episode?.id ?: station.mediaId)
                 .setUri(
                     local?.let { android.net.Uri.fromFile(it) }
-                        ?: (episode?.url ?: LIVE_URL).toUri()
+                        ?: (episode?.url ?: station.url).toUri()
                 )
                 .setMediaMetadata(meta)
                 .build()
