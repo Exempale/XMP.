@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -461,7 +462,8 @@ fun PlayerScreen(
     val duration = timing.duration
     var drag by remember(s?.track?.id) { mutableStateOf<Float?>(null) }
     var sheet by remember { mutableIntStateOf(-1) }
-    val labels = listOf("Текст", "Эквалайзер", "Таймер сна")
+    val labels = listOf("Текст", "Эквалайзер", "Таймер сна", "Очередь")
+    val config by vm.config.collectAsStateWithLifecycle()
 
     // Свайп вниз сворачивает плеер, картинка следует за пальцем и пружинно возвращается.
     val down = remember { Animatable(0f) }
@@ -485,6 +487,8 @@ fun PlayerScreen(
                 )
             }
     ) {
+        if (level != null && !oledState.value && config[booleanPreferencesKey("coverMotion")] != false)
+            CoverMotion(s?.track?.art, p.isPlaying)
         Column(
             Modifier.fillMaxSize().padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -507,6 +511,7 @@ fun PlayerScreen(
                             "MEDVED RADIO · Демо"
                         else if (s?.track?.id?.startsWith("stream-podcast-") == true) "Подкасты"
                         else if (s?.track?.id?.startsWith("stream-") == true) "Аудиопоток"
+                        else if (p.currentMediaItem?.isAutomatic() == true) "Подбор XMP"
                         else "Медиатека",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
@@ -562,6 +567,10 @@ fun PlayerScreen(
                     HeartButton(s?.track?.liked == true, like)
             }
             Spacer(Modifier.height(6.dp))
+            p.currentMediaItem?.replacementId()?.let { replacement ->
+                val source = parseTrackKey(replacement)?.first?.let(::serviceLabel) ?: "На устройстве"
+                Text("Источник · $source", color = Ink, fontSize = 12.sp)
+            }
             if (s?.track?.id.isLiveRadio()) Text("●  ПРЯМОЙ ЭФИР", color = Red)
             else {
                 PlaybackScrubber(p, timing, drag, { drag = it })
@@ -628,7 +637,7 @@ fun PlayerScreen(
             } else Spacer(Modifier.height(68.dp))
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 34.dp, top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 labels.forEachIndexed { i, n ->
                     Column(
@@ -645,6 +654,7 @@ fun PlayerScreen(
                                 Icons.Outlined.Lyrics,
                                 Icons.Outlined.GraphicEq,
                                 Icons.Outlined.AccessTime,
+                                Icons.AutoMirrored.Outlined.List,
                             )[i],
                             null,
                         )
@@ -654,5 +664,5 @@ fun PlayerScreen(
             }
         }
     }
-    if (sheet >= 0) PlayerTools(sheet, labels[sheet], s?.track, p, pos) { sheet = -1 }
+    if (sheet >= 0) PlayerTools(vm, sheet, labels[sheet], s?.track, p, pos) { sheet = -1 }
 }

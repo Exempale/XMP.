@@ -254,6 +254,9 @@ interface Library {
     """)
     suspend fun playedRemoteIds(): List<String>
 
+    @Query("SELECT * FROM PlaybackHistory WHERE heard>0 AND finished=1 ORDER BY at DESC LIMIT 100")
+    suspend fun recentListening(): List<PlaybackHistory>
+
     @Upsert suspend fun log(h: PlaybackHistory)
     @Query("SELECT * FROM PlaybackHistory WHERE heard>0 ORDER BY at") fun history(): Flow<List<PlaybackHistory>>
     @Query("DELETE FROM PlaybackHistory") suspend fun resetHistory()

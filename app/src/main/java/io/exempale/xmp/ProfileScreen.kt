@@ -328,6 +328,14 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen: () -> Unit) 
                     color = Ink,
                     fontSize = 12.sp,
                 )
+                ProfileSwitch("Автозамена источника", config[replacementKey] != false) {
+                    vm.setting(replacementKey.name, it)
+                }
+                Text("Если запись недоступна, XMP ищет копию на устройстве и в подключённых сервисах по названию, артисту и длительности.", color = Ink, fontSize = 12.sp)
+                ProfileSwitch("Умная очередь", config[booleanPreferencesKey("smartQueue")] != false) {
+                    vm.setting("smartQueue", it)
+                }
+                Text("После последнего трека продолжать по настройкам «Моей волны». При повторе и перемешивании подбор приостанавливается.", color = Ink, fontSize = 12.sp)
                 ProfileSwitch("Визуализация", config[booleanPreferencesKey("visual")] ?: true) {
                     vm.setting("visual", it)
                 }

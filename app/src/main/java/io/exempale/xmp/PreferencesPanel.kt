@@ -45,34 +45,39 @@ fun ThemeSync(vm: Model, art: String?) {
     val dynamic = !PowerSaver.active(config, battery) && config[booleanPreferencesKey("dynamic")] == true
     val oled = config[booleanPreferencesKey("oled")] == true
     LaunchedEffect(oled) { oledState.value = oled }
-    LaunchedEffect(art, dynamic, base) {
-        if (!dynamic || art == null) {
-            accentState.value = base
-            return@LaunchedEffect
-        }
-        val color =
-            withContext(Dispatchers.IO) {
-                val request =
-                    ImageRequest.Builder(vm.c)
-                        .data(coverModel(art))
-                        .size(48)
-                        .allowHardware(false)
-                        .build()
-                val bitmap =
-                    Coil.imageLoader(vm.c).execute(request).drawable?.toBitmap()
-                        ?: return@withContext base
-                val bins = FloatArray(36)
-                val hsv = FloatArray(3)
-                for (x in 0 until bitmap.width) for (y in 0 until bitmap.height) {
-                    android.graphics.Color.colorToHSV(bitmap[x, y], hsv)
-                    if (hsv[2] > .18f && hsv[1] > .22f)
-                        bins[(hsv[0] / 10).toInt() % 36] += hsv[1] * hsv[2]
-                }
-                val index = bins.indices.maxBy { bins[it] }
-                if (bins[index] == 0f) base else Color.hsv(index * 10f + 5f, .77f, .92f)
-            }
-        accentState.value = color
+    val palette = rememberCoverColors(art.takeIf { dynamic })
+    LaunchedEffect(palette, dynamic, base) {
+        accentState.value = if (dynamic) palette?.first ?: base else base
     }
+}
+
+@Composable
+internal fun rememberCoverColors(art: String?): Pair<Color, Color>? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val palette by produceState<Pair<Color, Color>?>(null, art) {
+        if (art.isNullOrBlank()) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            val request = ImageRequest.Builder(context).data(coverModel(art))
+                .size(48).allowHardware(false).build()
+            val bitmap = Coil.imageLoader(context).execute(request).drawable?.toBitmap(48, 48)
+                ?: return@withContext null
+            val bins = FloatArray(36)
+            val hsv = FloatArray(3)
+            for (x in 0 until bitmap.width) for (y in 0 until bitmap.height) {
+                val pixel = bitmap[x, y]
+                if (android.graphics.Color.alpha(pixel) < 128) continue
+                android.graphics.Color.colorToHSV(pixel, hsv)
+                if (hsv[2] > .18f && hsv[1] > .22f)
+                    bins[(hsv[0] / 10).toInt() % 36] += hsv[1] * hsv[2]
+            }
+            val (first, second) = paletteBins(bins) ?: return@withContext null
+            Color.hsv(first * 10f + 5f, .77f, .92f) to Color.hsv(second * 10f + 5f, .62f, .80f)
+        }
+    }
+    return palette
 }
 
 private fun File.snapshots() =
@@ -190,6 +195,9 @@ fun PersonalSettings(vm: Model, config: Preferences) {
             }
             ProfileSwitch("Цвет из обложки", config[booleanPreferencesKey("dynamic")] == true) {
                 vm.setting("dynamic", it)
+            }
+            ProfileSwitch("Анимированный фон плеера", config[booleanPreferencesKey("coverMotion")] != false) {
+                vm.setting("coverMotion", it)
             }
             ProfileSwitch("OLED · чёрный фон", config[booleanPreferencesKey("oled")] == true) {
                 vm.setting("oled", it)

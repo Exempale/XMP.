@@ -111,12 +111,12 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
                     vm.task {
                         val item =
                             if (local) song.item()
-                            else t.remote?.let { streamItem(vm.repo, t.asRemote()) }
+                            else t.remote?.let { vm.repo.resolveRecording(t.asRemote(), vm.indexed.value) }
                         if (item == null) vm.notice.value = "Трек недоступен"
                         else
                             vm.ready { player ->
                                 if (player.mediaItemCount == 0) vm.playMedia(listOf(item))
-                                else player.addMediaItem(item)
+                                else player.enqueueManual(item)
                                 vm.notice.value = "Добавлено в очередь"
                             }
                     }

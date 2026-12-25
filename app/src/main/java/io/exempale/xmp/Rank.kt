@@ -70,7 +70,8 @@ private class Taste(library: List<Song>, now: Long) {
         val byArtist = names.maxOfOrNull { artists[it] ?: 0.0 } ?: 0.0
         val byGenre = genres[genre?.normal()] ?: 0.0
         val weight = similarity / 100.0
-        return weight * (1.7 * ln(1 + max(0.0, byArtist)) + .9 * ln(1 + max(0.0, byGenre))) +
+        return weight * (1.7 * ln(1 + max(0.0, byArtist)).coerceAtMost(3.0) +
+            .9 * ln(1 + max(0.0, byGenre)).coerceAtMost(4.0)) +
             if (mix == 2 && names.any { it in favorites }) 6.0 else 0.0
     }
 
@@ -141,7 +142,9 @@ internal fun <T> mixByFreshness(
         }
     val positions = intArrayOf(0, 0)
     return buildList {
-        var last = previous?.normal()
+        val recent = ArrayDeque<List<String>>()
+        previous?.let { recent.addFirst(it.credits()) }
+        val window = (diversity / 25).coerceIn(1, 4)
         while (true) {
             val preferNew = positions[0] < ((size + 1) * share + 50) / 100
             val group =
@@ -154,15 +157,28 @@ internal fun <T> mixByFreshness(
                 }
             val candidates = pool[group]
             val index = positions[group]++
-            if (diversity >= 25 && artist(candidates[index]).normal() == last) {
+            if (diversity >= 25 && recent.isNotEmpty()) {
+                // A duet also counts as a repeat of either performer. Search a
+                // bounded prefix so variety cannot promote an arbitrary low score.
                 val end = min(candidates.size, index + 2 + diversity / 15)
-                val different =
-                    (index + 1 until end).firstOrNull { artist(candidates[it]).normal() != last }
-                if (different != null) java.util.Collections.swap(candidates, index, different)
+                var best = index
+                var distance = -1
+                for (i in index until end) {
+                    val names = artist(candidates[i]).credits()
+                    val gap = recent.indexOfFirst { it.any(names::contains) }
+                        .let { if (it < 0) window else it }
+                    if (gap > distance) {
+                        best = i
+                        distance = gap
+                    }
+                    if (gap == window) break
+                }
+                if (best != index) java.util.Collections.rotate(candidates.subList(index, best + 1), 1)
             }
             val item = candidates[index]
             add(item)
-            last = artist(item).normal()
+            recent.addFirst(artist(item).credits())
+            if (recent.size > window) recent.removeLast()
         }
     }
 }
@@ -174,17 +190,19 @@ fun rank(
     mix: Int,
     online: Set<String>,
     now: Long = System.currentTimeMillis(),
+    history: List<PlaybackHistory> = emptyList(),
 ): List<Song> {
-    if (p.onlyNew || !p.downloaded) return emptyList()
+    if (p.onlyNew || !p.downloaded) {
+        return emptyList()
+    }
     val v = p.values.map { it / 100.0 }
     val filters = WaveFilters(p)
     val taste = Taste(library, now)
-    val anchor =
-        seed?.takeIf { mix == 1 }
-            ?: library
-                .filter { it.track.liked && !it.track.banned }
-                .maxByOrNull { it.track.addedAt ?: 0 }
-            ?: seed
+    val recent = RecentTaste(history, now)
+    val sound = SoundProfile(
+        if (mix == 1 && seed != null) listOf(seed)
+        else recommendationSeeds(library, p, now = now) + listOfNotNull(seed)
+    )
     val ranked =
         library
             .filter { s ->
@@ -203,18 +221,7 @@ fun rank(
                 val t = s.track
                 val age = ((now - (s.lastAt ?: 0)) / 3600000.0).coerceAtLeast(0.0)
                 val unheard = s.countPlayed == 0 && !t.liked
-                val similar =
-                    listOfNotNull(
-                            if (t.artist == anchor?.track?.artist) 1.0 else 0.0,
-                            if (t.genre != null && anchor?.track?.genre != null)
-                                if (t.genre == anchor.track.genre) 1.0 else 0.0
-                            else null,
-                            similarity(anchor?.spectrum, s.spectrum),
-                            anchor?.energy?.let { a -> s.energy?.let { 1.0 - abs(a - it) } },
-                            anchor?.bass?.let { a -> s.bass?.let { 1.0 - abs(a - it) } },
-                            anchor?.bpm?.let { a -> s.bpm?.let { exp(-abs(a - it) / 40.0) } },
-                        )
-                        .average()
+                val similar = sound.fit(s)
                 val energy =
                     when (mix) {
                         4 -> 1.0
@@ -233,7 +240,8 @@ fun rank(
                             if (p.mode == "ONLINE") 5.0 else 2.0
                         else 0.0) +
                         taste.affinity(t.artist, t.genre, mix, p.values[1]) +
-                        similar * (if (mix == 1) 5.0 else 2 * v[1]) +
+                        recent.score(t.title, t.artist, t.genre, p) +
+                        similar * (if (mix == 1) 5.0 else 3.2 * v[1]) +
                         (if (unheard) (if (mix == 3) 6.0 else v[0] * 2) else 0.0) +
                         s.recentLike(now) * 2.5 * (1 - v[0] / 2) +
                         completion +
@@ -281,28 +289,20 @@ fun matchCandidates(library: List<Song>, rows: List<io.exempale.provider.Remote>
         .toSet()
 }
 
-/**
- * Строка «Похожие треки» для трека, стоящего в плеере. Лайки и связь с Яндексом не требуются: если
- * у трека нет remote, он опознаётся поиском по названию и артисту. При любой неудаче включается
- * общая волна сервиса, чтобы рекомендации не пропадали.
- */
+// Automatic continuation must not send a local file name to a catalog.
 suspend fun seedRemote(
     api: io.exempale.provider.MusicProvider,
     seed: Song?,
-): List<io.exempale.provider.Remote> {
-    val id =
-        seed?.track?.remote
-            ?: seed
-                ?.track
-                ?.takeIf { it.title.isNotBlank() }
-                ?.let { t ->
-                    runCatching {
-                            api.search("${t.artist} ${t.title}".trim()).songs.firstOrNull()?.id
-                        }
-                        .getOrNull()
-                }
-            ?: return api.wave()
-    return runCatching { api.similar(id) }.getOrElse { api.wave() }
+): List<Remote> {
+    val id = seed?.track?.remote ?: return api.wave()
+    val similar = try {
+        api.similar(id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+    return similar.ifEmpty { api.wave() }
 }
 
 fun discovery(
@@ -313,8 +313,11 @@ fun discovery(
     includeFrequent: Boolean = false,
     mix: Int = 0,
     now: Long = System.currentTimeMillis(),
+    history: List<PlaybackHistory> = emptyList(),
+    rankedFeed: Boolean = false,
 ): List<Remote> {
     if (rows.isEmpty()) return emptyList()
+    val recent = RecentTaste(history, now)
     val byRemote =
         library
             .filter { it.track.remote != null }
@@ -322,6 +325,8 @@ fun discovery(
     val byTitle = library.groupBy { it.track.title.normal() }
     val taste = Taste(library, now)
     val filters = WaveFilters(p)
+    val familiar = library.asSequence().filter { !isNew(it) }
+        .flatMap { it.track.artist.credits() }.toSet()
     val energyTarget =
         when (mix) {
             4 -> 1.0
@@ -330,12 +335,15 @@ fun discovery(
         }
     return rows
         .distinctBy { it.source to it.id }
-        .mapNotNull { r ->
+        .mapIndexedNotNull { index, r ->
             val copies = byTitle[r.title.normal()].orEmpty()
             val saved =
                 byRemote[r.source to r.id]
                     ?: copies.firstOrNull { matches(it.track, r.title, r.artist, r.ms) }
-            val heard = trackKey(r.source, r.id) in played || (saved?.countPlayed ?: 0) > 0
+            val same = copies.filter { matches(it.track, r.title, r.artist, r.ms) }
+            if (same.any { it.track.banned }) return@mapIndexedNotNull null
+            val heard = trackKey(r.source, r.id) in played || (saved?.countPlayed ?: 0) > 0 ||
+                same.any { it.countPlayed > 0 || trackKey(it.track.source, it.track.remote) in played }
             val fresh = !heard && (saved == null || isNew(saved)) && remoteIsNew(r, copies, played)
             if (
                 !filters.accepts(r.artist, r.genre, r.year, saved) ||
@@ -343,7 +351,7 @@ fun discovery(
                     !p.allowsHistory(heard) ||
                     !freshnessAllows(fresh, p)
             )
-                return@mapNotNull null
+                return@mapIndexedNotNull null
             val track = saved?.track
             val energy = saved?.energy?.toDouble() ?: taste.energyEstimate(r.artist)
             val energyFit =
@@ -354,16 +362,20 @@ fun discovery(
             val age = (now - (saved?.lastAt ?: 0L)).coerceAtLeast(0) / 3600000.0
             val score =
                 taste.affinity(r.artist, track?.genre ?: r.genre, mix, p.values[1]) +
+                    recent.score(r.title, r.artist, track?.genre ?: r.genre, p) +
+                    (if (rankedFeed) 1.8 / (1.0 + index / 8.0) else 0.0) +
                     (saved?.recentLike(now) ?: 0.0) * 2 +
                     energyFit +
                     (if (mix == 3 && fresh) 6.0 else 0.0) +
+                    (if (fresh && r.artist.credits().none { it in familiar })
+                        (if (mix == 3) 4.0 else 1.5) * p.values[4] / 100.0 else 0.0) +
                     (if (includeFrequent && saved != null && saved.countPlayed - saved.skips >= 3)
                         1.0
                     else 0.0) +
                     (if (fresh) p.values[0] else 100 - p.values[0]) / 30.0 -
                     (if (heard) (100 - p.values[7]) / 25.0 else 0.0) -
                     exp(-age / 48) * p.values[8] / 25.0 -
-                    2 * (saved?.skips ?: 0) -
+                    3.0 * (saved?.skips ?: 0) / max(1, saved?.countPlayed ?: 0) -
                     mood * abs(p.values[3] - 50) / 20 -
                     popular * abs(p.values[5] - 50) / 25 -
                     bass
@@ -414,7 +426,10 @@ suspend fun recommendationRows(
         // service's own IDs are sent to its similarity endpoint.
         val anchors =
             recommendationSeeds(
-                library.filter { it.track.source == profile.source && it.track.remote != null },
+                library.filter {
+                    it.track.source == profile.source && it.track.remote != null &&
+                        (mix != 1 || it.track.remote != seed?.track?.remote)
+                },
                 profile,
                 offset,
             )
@@ -454,8 +469,7 @@ suspend fun recommendationRows(
                 .map { it.asRemote() }
                 .toList()
         val results = requests.awaitAll()
-        // Similar tracks from recent likes win ties over the generic service feed.
-        (results.drop(1).flatten() + results.first() + liked).distinctBy { it.source to it.id }
+        (fuseRecommendations(results) + liked).distinctBy { it.source to it.id }
     }
 
 // A credited performer ID is authoritative. With incomplete metadata, require an exact name.

@@ -17,6 +17,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.media3.common.Player
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.abs
@@ -158,6 +160,7 @@ private fun fetchWords(t: Track): List<Verse> {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerTools(
+    vm: Model,
     sheet: Int,
     label: String,
     track: Track?,
@@ -191,6 +194,7 @@ fun PlayerTools(
                     }
                 }
             when (sheet) {
+                3 -> QueuePanel(vm, player)
                 0 ->
                     key(track?.id) {
                         if (track != null)
@@ -370,6 +374,61 @@ private fun Words(track: Track, player: Player, pos: Long) {
                         fontWeight = FontWeight.Bold,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueuePanel(vm: Model, player: Player) {
+    val config by vm.config.collectAsStateWithLifecycle()
+    val key = booleanPreferencesKey("smartQueue")
+    ProfileSwitch("Умная очередь", config[key] != false) { vm.setting(key.name, it) }
+    var revision by remember(player) { mutableIntStateOf(0) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED)) revision++
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    val upcoming = remember(player, revision) {
+        val timeline = player.currentTimeline
+        buildList {
+            var index = player.currentMediaItemIndex
+            if (index in 0 until timeline.windowCount) {
+                while (true) {
+                    index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+                    if (index !in 0 until timeline.windowCount) break
+                    add(index to player.getMediaItemAt(index))
+                }
+            }
+        }
+    }
+    val hint = when {
+        Audio.engine?.wave == true -> "Порядок определяет активная волна"
+        player.shuffleModeEnabled || player.repeatMode != Player.REPEAT_MODE_OFF ->
+            "Автоподбор приостановлен до отключения повтора и перемешивания"
+        upcoming.isEmpty() -> "В очереди пока нет других треков"
+        else -> "Далее · " + upcoming.size
+    }
+    Text(hint, color = Ink, fontSize = 13.sp)
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+        items(upcoming) { (index, item) ->
+            Row(Modifier.fillMaxWidth().clickable {
+                if (index < player.mediaItemCount && player.getMediaItemAt(index) == item) {
+                    player.seekToDefaultPosition(index)
+                    player.play()
+                }
+            }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.mediaMetadata.title?.toString().orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(item.mediaMetadata.artist?.toString().orEmpty(), color = Ink, fontSize = 13.sp, maxLines = 1)
+                }
+                if (item.isAutomatic()) Text("Подбор XMP", color = Red, fontSize = 12.sp)
             }
         }
     }

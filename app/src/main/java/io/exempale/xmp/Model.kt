@@ -126,7 +126,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         generation++
         authJob?.cancelAndJoin()
         auth.value = ""
-        if (searchSource.value == Sources.YANDEX) clearSearch()
+        if (searchSource.value in setOf(ALL_SOURCES, Sources.YANDEX)) clearSearch()
         if (playlistSource.value == Sources.YANDEX) playlists.value = emptyList()
         withContext(Dispatchers.IO) {
             Vault(c).clear()
@@ -209,7 +209,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
             if (controller.value?.currentMediaItem?.mediaId?.startsWith("sp-") == true)
                 controller.value?.pause()
         }
-        if (searchSource.value == service) clearSearch()
+        if (searchSource.value in setOf(ALL_SOURCES, service)) clearSearch()
         if (playlistSource.value == service) playlists.value = emptyList()
         withContext(Dispatchers.IO) {
             synchronized(Vault::class.java) { Vault(c, service).clear() }
@@ -329,7 +329,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
     val searchError = MutableStateFlow("")
     private var searchJob: Job? = null
     var query = ""
-    val searchSource = MutableStateFlow(Sources.YANDEX)
+    val searchSource = MutableStateFlow(ALL_SOURCES)
 
     fun setSource(source: String) {
         if (searchSource.value == source) return
@@ -360,13 +360,25 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                     results.value = Results(emptyList(), emptyList(), emptyList())
                 }
                 query = text
-                val r = repo.searchProvider(src).search(text, index)
+                val previous = results.value.takeIf { index > 0 }
+                val r = if (src == ALL_SOURCES) {
+                    val searchContext = currentCoroutineContext()
+                    val response = searchCatalogs(playbackSources(c), onPartial = { partial ->
+                        if (searchContext.isActive && src == searchSource.value && text == query)
+                            results.value = partial.mergePage(previous)
+                    }) {
+                        repo.searchProvider(it).search(text, index)
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (response.failed.isNotEmpty())
+                        searchError.value = "Не ответили · " + response.failed.joinToString { serviceLabel(it) }
+                    response.results
+                } else repo.searchProvider(src).search(text, index)
                 currentCoroutineContext().ensureActive()
                 if (src != searchSource.value) return@task
-                results.value = r.mergePage(if (index == 0) null else results.value)
+                results.value = r.mergePage(previous)
                 page = index
                 query = text
-                if (results.value.songs.isEmpty()) notice.value = "Нет результатов по трекам"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -722,23 +734,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         val t = song.track
         val remote = t.remote ?: return@task
         val ticket = ++generation
-        val item =
-            streamItem(
-                repo,
-                Remote(
-                    remote,
-                    t.title,
-                    t.artist,
-                    t.album,
-                    t.art,
-                    t.ms,
-                    t.genre,
-                    t.year,
-                    null,
-                    emptyList(),
-                    t.source,
-                ),
-            )
+        val item = repo.resolveRecording(t.asRemote(), indexed.value)
         if (ticket != generation) return@task
         if (item != null) playMedia(listOf(item), source = source)
         else if (t.source == Sources.YOUTUBE) youtubePage.value = remote
@@ -933,7 +929,7 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 suspend fun resolve(song: Song) =
                     when {
                         song.path != null -> song.item()
-                        song.track.remote != null -> streamItem(repo, song.track.asRemote())
+                        song.track.remote != null -> repo.resolveRecording(song.track.asRemote(), indexed.value)
                         else -> null
                     }
                 val first = resolve(rows[start])
@@ -947,45 +943,51 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 }
                 Audio.engine?.configureWave(null, 0)
                 Audio.engine?.playbackSource = source
-                if (ordered) {
-                    controller.shuffleModeEnabled = false
-                    controller.repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
-                }
-                controller.setMediaItem(first)
-                controller.prepare()
-                controller.play()
-                for (chunk in rows.drop(start + 1).chunked(4)) {
-                    while (
-                        ticket == generation &&
-                            controller.isConnected &&
-                            controller.mediaItemCount - controller.currentMediaItemIndex > 6
-                    ) delay(1000)
-                    if (ticket != generation || !controller.isConnected) return@task
-                    val next = coroutineScope {
-                        chunk
-                            .map { song ->
-                                async {
-                                    try {
-                                        resolve(song)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (_: Exception) {
-                                        null // One unavailable track must not stop the rest of the
-                                             // queue.
+                val engine = Audio.engine
+                engine?.loadingPlaylist = true
+                try {
+                    if (ordered) {
+                        controller.shuffleModeEnabled = false
+                        controller.repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
+                    }
+                    controller.setMediaItem(first)
+                    controller.prepare()
+                    controller.play()
+                    for (chunk in rows.drop(start + 1).chunked(4)) {
+                        while (
+                            ticket == generation &&
+                                controller.isConnected &&
+                                controller.mediaItemCount - controller.currentMediaItemIndex > 6
+                        ) delay(1000)
+                        if (ticket != generation || !controller.isConnected) return@task
+                        val next = coroutineScope {
+                            chunk
+                                .map { song ->
+                                    async {
+                                        try {
+                                            resolve(song)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            null // One unavailable track must not stop the rest of the
+                                                 // queue.
+                                        }
                                     }
                                 }
-                            }
-                            .awaitAll()
-                            .filterNotNull()
+                                .awaitAll()
+                                .filterNotNull()
+                        }
+                        if (ticket != generation || !controller.isConnected) return@task
+                        if (next.isEmpty()) continue
+                        val end = controller.mediaItemCount
+                        val resume =
+                            controller.playbackState == androidx.media3.common.Player.STATE_ENDED &&
+                                controller.playWhenReady
+                        controller.addMediaItems(next)
+                        if (resume) controller.seekToDefaultPosition(end)
                     }
-                    if (ticket != generation || !controller.isConnected) return@task
-                    if (next.isEmpty()) continue
-                    val end = controller.mediaItemCount
-                    val resume =
-                        controller.playbackState == androidx.media3.common.Player.STATE_ENDED &&
-                            controller.playWhenReady
-                    controller.addMediaItems(next)
-                    if (resume) controller.seekToDefaultPosition(end)
+                } finally {
+                    if (ticket == generation) engine?.loadingPlaylist = false
                 }
             }
         }

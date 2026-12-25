@@ -31,7 +31,7 @@ import kotlinx.coroutines.flow.*
 // MediaController may strip local tags. Keep short-lived fallback URLs inside the app process.
 private val youtubeAlternates by lazy { android.util.LruCache<String, List<String>>(64) }
 
-private const val DURATION_KEY = "xmp.durationMs"
+internal const val DURATION_KEY = "xmp.durationMs"
 
 fun Player.displayDuration(fallback: Long = 0L): Long =
     if (currentMediaItem?.mediaId.isLiveRadio()) 0L
@@ -151,9 +151,7 @@ internal suspend fun Repository.historyRecording(song: AirSong, library: List<So
         !it.path.isNullOrBlank() && song.matches(it.track.title, it.track.artist)
     }
     if (local != null) return local.item()
-    val sources = connectedSyncSources(context).toMutableList()
-    // Playback-only accounts can search even when likes cannot be synchronized.
-    if ("ya" !in sources && context.getSharedPreferences("private", 0).contains("auth")) sources += "ya"
+    val sources = playbackSources(context)
     for (source in sources) {
         try {
             val matches = provider(source).search(song.query).songs.filter {
@@ -179,6 +177,12 @@ suspend fun streamItem(
     val urls = repo.streamUrls(r.id, r.source)
     val url = urls.firstOrNull() ?: return null
     if (r.source == "yt" && urls.size > 1) youtubeAlternates.put(url, urls.drop(1))
+    return r.streamMetadata().buildUpon().setUri(url)
+        .apply { if (r.source == "sp") setMimeType(MimeTypes.AUDIO_OGG) }.build()
+}
+
+internal fun io.exempale.provider.Remote.streamMetadata(): MediaItem {
+    val r = this
     val meta =
         MediaMetadata.Builder()
             .setExtras(
@@ -197,8 +201,6 @@ suspend fun streamItem(
             .build()
     return MediaItem.Builder()
         .setMediaId(requireNotNull(trackKey(r.source, r.id)))
-        .setUri(url)
-        .apply { if (r.source == "sp") setMimeType(MimeTypes.AUDIO_OGG) }
         .setMediaMetadata(meta)
         .build()
 }
@@ -220,8 +222,9 @@ fun waveQueue(
                     remote.getOrNull(i)?.let { add(it) }
                 }
             }
+    val recordings = RecordingSet()
     return mixByFreshness(
-        items.distinctBy { it.mediaId },
+        items.distinctBy { it.mediaId }.filter { recordings.add(it.recording()) },
         profile,
         { it.mediaId !in known },
         { it.mediaMetadata.artist?.toString().orEmpty() },
@@ -252,6 +255,8 @@ fun artworkRequest(context: android.content.Context, url: String) =
 suspend fun streamItems(
     repo: Repository,
     rows: List<io.exempale.provider.Remote>,
+    library: List<Song>? = null,
+    allowLocal: Boolean = true,
 ): List<MediaItem> = coroutineScope {
     val gate = kotlinx.coroutines.sync.Semaphore(4)
     val loader = coil.Coil.imageLoader(repo.context)
@@ -263,7 +268,9 @@ suspend fun streamItems(
             async {
                 gate.acquire()
                 try {
-                    streamItem(repo, row)?.also { item ->
+                    val resolved = if (library == null) streamItem(repo, row)
+                        else repo.resolveRecording(row, library, allowLocal)
+                    resolved?.also { item ->
                         item.mediaMetadata.artworkUri?.toString()?.let {
                             coil.Coil.imageLoader(repo.context)
                                 .enqueue(artworkRequest(repo.context, it))
@@ -503,6 +510,7 @@ class Playback : MediaLibraryService(), Player.Listener {
         kind: Int,
         limit: Int,
         excluded: Set<String>,
+        continuation: Song? = null,
     ): List<MediaItem> {
         libraryReady.await()
         if (kind == YANDEX_WAVE) {
@@ -516,7 +524,7 @@ class Playback : MediaLibraryService(), Player.Listener {
             }
         }
         val pool = songs
-        val seed =
+        val seed = continuation ?:
             if (anchors.isEmpty()) pool.find { it.track.id == id }
             else anchors[seedOffset % anchors.size]
         if (anchors.isNotEmpty() && selected.mode == "OFFLINE")
@@ -531,6 +539,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                 emptyList()
             }
         }
+        val history = repo.dao.recentListening()
         val seeds = anchors
         val rows =
             if (selected.mode == "OFFLINE") emptyList()
@@ -543,7 +552,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                                 recommendationRows(
                                     api,
                                     pool,
-                                    seed?.takeIf { it.track.source == selected.source },
+                                    seed?.takeIf { it.track.source == selected.source && it.track.remote != null },
                                     kind,
                                     selected,
                                     offset,
@@ -560,9 +569,17 @@ class Playback : MediaLibraryService(), Player.Listener {
             if (excluded.isNotEmpty() && player.mediaItemCount > 0) {
                 player.getMediaItemAt(player.mediaItemCount - 1).mediaMetadata.artist?.toString()
             } else player.mediaMetadata.artist?.toString()
+        val queuedRecordings = RecordingSet()
+        if (excluded.isNotEmpty()) {
+            for (i in 0 until player.mediaItemCount) {
+                val item = player.getMediaItemAt(i)
+                if (item.mediaId in excluded) queuedRecordings.add(item.recording())
+            }
+        }
         val (candidates, local, known) =
             withContext(Dispatchers.Default) {
-                val shown = discovery(rows, pool, selected, played, mix = kind)
+                val shown = discovery(rows, pool, selected, played, mix = kind,
+                    history = history, rankedFeed = true)
                 val files = pool.filter { it.path != null }
                 val filesByTitle = files.groupBy { it.track.title.lowercase() }
                 val localKeys =
@@ -584,7 +601,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                 // Reserve slots for both categories before resolving costly stream URLs.
                 val remote =
                     mixByFreshness(
-                            eligible,
+                            eligible.filter { queuedRecordings.add(Recording(it.title, it.artist, it.ms)) },
                             selected,
                             { trackKey(it.source, it.id) !in knownIds },
                             { it.artist },
@@ -598,6 +615,7 @@ class Playback : MediaLibraryService(), Player.Listener {
                             seed,
                             if (seeds.isEmpty()) kind else 1,
                             matchCandidates(pool, shown),
+                            history = history,
                         )
                         .filter { song ->
                             val t = song.track
@@ -614,15 +632,16 @@ class Playback : MediaLibraryService(), Player.Listener {
                                             matches(t, it.title, it.artist, it.ms)
                                     })
                         }
+                        .filter { queuedRecordings.add(it.track.recording()) }
                         .take(limit)
                 Triple(remote, local, knownIds)
             }
-        val streams = streamItems(repo, candidates)
+        val streams = streamItems(repo, candidates, pool, selected.downloaded && !selected.onlyNew)
         return waveQueue(local.map { it.item() }, streams, selected, known, lastArtist).take(limit)
     }
 
     fun warmWave(profile: Profile) {
-        if (Audio.saving) return
+        if (Audio.saving || smartJob?.isActive == true) return
         if (
             wave ||
                 startJob?.isActive == true ||
@@ -828,7 +847,64 @@ class Playback : MediaLibraryService(), Player.Listener {
             }
     }
 
+    private var smartEnabled = false
+    private var smartProfile = Profile()
+    private var smartJob: Job? = null
+    private var smartAttempt: MediaItem? = null
+    var loadingPlaylist = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) extendQueue()
+        }
+
+    private fun canExtend() = shouldContinue(
+        smartEnabled, wave, loadingPlaylist, player.shuffleModeEnabled,
+        player.repeatMode, player.currentMediaItem?.mediaId, player.hasNextMediaItem(),
+    ) && player.playWhenReady && player.playerError == null
+
+    private fun extendQueue() {
+        val current = player.currentMediaItem ?: return
+        if (!canExtend() || smartAttempt == current || smartJob?.isActive == true) return
+        val ticket = waveTicket
+        val profile = smartProfile
+        smartJob = scope.launch {
+            // Let the controller finish sending the rest of the user's playlist.
+            delay(400)
+            if (!canExtend() || player.currentMediaItem != current) return@launch
+            val excluded = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
+            val seed = songs.find { it.track.id == current.mediaId } ?: current.asSeed()
+            val next = batch(profile, 1, 4, excluded, seed)
+            if (ticket != waveTicket || !canExtend() || current != player.currentMediaItem ||
+                smartProfile != profile) return@launch
+            smartAttempt = current
+            if (next.isEmpty()) return@launch
+            val ended = player.playbackState == Player.STATE_ENDED
+            val index = player.mediaItemCount
+            player.addMediaItems(next.map { it.automatic() })
+            // Retain a short history of generated tracks, never trim the user's entries.
+            val obsolete = (0 until player.currentMediaItemIndex)
+                .filter { player.getMediaItemAt(it).isAutomatic() }.dropLast(20)
+            for (i in obsolete.asReversed()) player.removeMediaItem(i)
+            if (ended) {
+                player.seekToDefaultPosition(index - obsolete.size)
+                player.prepare()
+            }
+        }
+    }
+
+    private fun resetSmartQueue() {
+        smartJob?.cancel()
+        smartAttempt = null
+        if (wave) return
+        for (i in player.mediaItemCount - 1 downTo player.currentMediaItemIndex + 1)
+            if (player.getMediaItemAt(i).isAutomatic()) player.removeMediaItem(i)
+    }
+
     fun configureWave(profile: Profile?, kind: Int) {
+        loadingPlaylist = false
+        smartJob?.cancel()
+        smartAttempt = null
         seedOffset = 0
         waveTicket++
         startJob?.cancel()
@@ -852,6 +928,7 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     override fun onPlaybackStateChanged(state: Int) {
         if (state == Player.STATE_ENDED) checkpoint(finish = true, end = true)
+        if (!wave && state == Player.STATE_READY) extendQueue()
         if (state == Player.STATE_ENDED && wave && startJob?.isActive != true)
             refreshCandidates(force = true)
     }
@@ -1407,15 +1484,23 @@ class Playback : MediaLibraryService(), Player.Listener {
         scope.launch {
             repo.context.settings.data
                 .map { prefs ->
-                    prefs[androidx.datastore.preferences.core.stringPreferencesKey("wave")]?.let {
+                    val enabled = prefs[androidx.datastore.preferences.core.booleanPreferencesKey("smartQueue")] != false
+                    val profile = prefs[androidx.datastore.preferences.core.stringPreferencesKey("wave")]?.let {
                         runCatching {
                                 kotlinx.serialization.json.Json.decodeFromString<Profile>(it)
                             }
                             .getOrNull()
                     } ?: Profile()
+                    enabled to profile
                 }
                 .distinctUntilChanged()
-                .collect { warmWave(it) }
+                .collect { (enabled, profile) ->
+                    smartEnabled = enabled
+                    smartProfile = profile
+                    resetSmartQueue()
+                    extendQueue()
+                    warmWave(profile)
+                }
         }
         scope.launch {
             var ticks = 0
@@ -1627,6 +1712,10 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
+        if (!wave && events.containsAny(Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
+            resetSmartQueue()
+            extendQueue()
+        }
         if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) refreshCustomArt()
         watchRadio(player.currentMediaItem?.mediaId.isLiveRadio() && player.isPlaying)
         if (
@@ -1841,7 +1930,9 @@ class Playback : MediaLibraryService(), Player.Listener {
                     return
                 }
         prefs.edit {
-            putString("ids", cachedQueue)
+            val ids = if (current.isAutomatic()) listOf(cachedQueue, current.mediaId)
+                .filter { it.isNotBlank() }.joinToString(",") else cachedQueue
+            putString("ids", ids)
             putBoolean("wave", wave)
             putInt("mix", mix)
             putString("waveArtistId", waveArtist?.id)
@@ -1966,7 +2057,9 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
         cachedQueue =
-            (0 until player.mediaItemCount).joinToString(",") { player.getMediaItemAt(it).mediaId }
+            (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+                .filterNot { it.isAutomatic() }
+                .joinToString(",") { it.mediaId }
         save()
     }
 
@@ -1986,14 +2079,21 @@ class Playback : MediaLibraryService(), Player.Listener {
                 ?.takeIf { it.startsWith("https://") }
                 ?.let { coil.Coil.imageLoader(this).enqueue(artworkRequest(this, it)) }
         }
+        smartJob?.cancel()
+        smartAttempt = null
         if (player.isPlaying) begin()
         if (wave && startJob?.isActive != true) refreshCandidates()
+        if (!wave) extendQueue()
         gain()
         save()
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (isPlaying) begin()
+        if (!isPlaying && !wave && !player.playWhenReady) smartJob?.cancel()
+        if (isPlaying) {
+            begin()
+            extendQueue()
+        }
         if (!isPlaying) {
             if (blendDeck != null) stopBlend()
             save()
@@ -2042,6 +2142,41 @@ class Playback : MediaLibraryService(), Player.Listener {
             }
             return
         }
+        if (failed != null && failed.canRecover() && !failed.mediaId.startsWith("stream-") &&
+            !(wave && mix == YANDEX_WAVE) &&
+            error.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED until
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED) {
+            val index = player.currentMediaItemIndex
+            val position = player.currentPosition.coerceAtLeast(0)
+            val ticket = waveTicket
+            val original = currentTrack()?.takeIf { it.remote != null }?.asRemote()
+                ?: failed.asSeed()?.track?.asRemote()
+            val profile = activeProfile
+            scope.launch {
+                yield()
+                val replacement = repo.alternative(
+                    failed.recording(), original, songs, failed.localConfiguration?.uri?.toString(),
+                    allowLocal = profile == null || (profile.downloaded && !profile.onlyNew),
+                    allowNetwork = profile?.mode != "OFFLINE",
+                    refresh = failed.replacementId() == null,
+                )
+                if (ticket != waveTicket || player.currentMediaItem != failed ||
+                    player.currentMediaItemIndex != index || player.playerError !== error) return@launch
+                if (replacement == null) {
+                    reportFailure(failed, error)
+                    return@launch
+                }
+                Audio.error.value = ""
+                player.replaceMediaItem(index, replacement.transportFor(failed))
+                player.seekTo(index, position)
+                player.prepare()
+            }
+            return
+        }
+        reportFailure(failed, error)
+    }
+
+    private fun reportFailure(failed: MediaItem?, error: PlaybackException) {
         val remote = failed?.mediaId?.let(::parseTrackKey)
         if (
             !wave &&
@@ -2072,7 +2207,6 @@ class Playback : MediaLibraryService(), Player.Listener {
                 if (player.currentMediaItem != failed || !player.hasNextMediaItem()) return@launch
                 player.seekToNextMediaItem()
                 player.prepare()
-                player.play()
             }
     }
 

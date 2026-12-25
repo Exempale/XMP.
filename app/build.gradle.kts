@@ -11,7 +11,7 @@ android {
  namespace="io.exempale.xmp"
  compileSdk { version = release(37) { minorApiLevel = 1 } }
  defaultConfig {
-    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=37; versionCode=69; versionName="0.69"
+    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=37; versionCode=70; versionName="0.70"
     for (field in listOf("SPOTIFY_ID", "SOUNDCLOUD_ID", "SOUNDCLOUD_TOKEN_URL")) {
         val key = "XMP_" + field.replace("_ID", "_CLIENT_ID")
         val value = providers.gradleProperty(key).orElse(providers.environmentVariable(key)).orNull.orEmpty().trim()

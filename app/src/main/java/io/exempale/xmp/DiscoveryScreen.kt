@@ -162,10 +162,11 @@ fun DiscoveryScreen(
                     else -> api.newSongs()
                 }
             val played = vm.dao.playedRemoteIds().toSet()
+            val history = vm.dao.recentListening()
             rows =
                 withContext(Dispatchers.Default) {
                     diverseArtists(
-                        discovery(candidates, library, profile, played, includeFrequent = true),
+                        discovery(candidates, library, profile, played, includeFrequent = true, history = history),
                         { it.artist },
                     )
                 }

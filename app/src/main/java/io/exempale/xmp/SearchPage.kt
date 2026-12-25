@@ -31,6 +31,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.exempale.provider.Performer
 import io.exempale.provider.Remote
 import io.exempale.provider.Album
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import io.exempale.provider.Sources
 
@@ -96,6 +98,7 @@ fun Model.toggleSong(s: Song) {
 /** Короткие подписи сервисов для чипов и значков треков. */
 fun serviceLabel(source: String) =
     when (source) {
+        ALL_SOURCES -> "Все источники"
         Sources.YANDEX -> "Яндекс"
         Sources.SOUNDCLOUD -> "SoundCloud"
         Sources.SPOTIFY -> "Spotify"
@@ -183,7 +186,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
     val term = q.trim()
     val link = term.startsWith("https://", true)
     val home = term.isBlank() && browse.isEmpty()
-    val authorized = vm.c.getSharedPreferences("private", 0).contains("auth")
+    val combined = source == ALL_SOURCES
     fun save(items: List<String>) {
         recent = items.take(10)
         prefs.edit { putString("recent", recent.joinToString("\n")) }
@@ -214,7 +217,12 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
         }
     }
     val online = if (term.isNotEmpty() && term == vm.query) results else null
-    val hits =
+    val unified by produceState(emptyList<Song>(), library, term, online, combined, browse) {
+        value = if (combined && term.isNotBlank() && !link && browse.isEmpty())
+            withContext(Dispatchers.Default) { unifiedTracks(library, online?.songs.orEmpty(), term) }
+        else emptyList()
+    }
+    val hits = if (combined && browse.isEmpty()) unified else
         remember(library, term, online, browse, links, source) {
             if (home) return@remember emptyList<Song>()
             val ids = links.filter { it.list == browse }.map { it.id }.toSet()
@@ -238,26 +246,30 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
             else mergeSearchTracks(source, local, online?.songs.orEmpty())
         }
     val artists =
-        remember(hits, online) {
+        remember(hits, online, term) {
             val remote = (online?.artists.orEmpty() + online?.songs.orEmpty().flatMap { it.performers })
-                .distinctBy { it.id ?: it.name.lowercase() }
+                .distinctBy { it.source to (it.id ?: it.name.lowercase()) }
             val names = remote.map { it.name.lowercase() }.toSet()
-            remote + hits.filter { song -> online?.songs?.none { it.id == song.track.remote && it.performers.isNotEmpty() } != false }.map { it.track.artist }.distinctBy { it.lowercase() }
-                .filter { it.isNotBlank() && it.lowercase() !in names && it.contains(term,true) }
-                .map { Performer(null,it, source = source) }
+            val credited = online?.songs.orEmpty().filter { it.performers.isNotEmpty() }
+                .map { it.source to it.id }.toSet()
+            remote + hits.map { it.track }.filter {
+                (it.source to it.remote) !in credited && it.artist.isNotBlank() &&
+                    it.artist.lowercase() !in names && it.artist.contains(term, true)
+            }.distinctBy { it.artist.lowercase() }.map { Performer(null, it.artist, source = it.source) }
         }
     val albums =
         remember(hits, online) {
             val remoteAlbums = online?.albums.orEmpty() + online?.songs.orEmpty().mapNotNull { song ->
                 song.albumId?.let { Album(it,song.album,song.artist,song.cover,song.source) }
             }
+            val releases = remoteAlbums.map { it.title to it.artist }.toSet()
             val localAlbums = hits.map { it.track }.filter { t ->
-                t.album.isNotBlank() && remoteAlbums.none { it.title == t.album && it.artist == t.artist }
+                t.album.isNotBlank() && (t.album to t.artist) !in releases
             }.map { Album(null,it.album,it.artist,it.art,it.source) }
-            (remoteAlbums.distinctBy { it.id } + localAlbums.distinctBy { it.title to it.artist })
+            (remoteAlbums.distinctBy { it.source to (it.id ?: it) } + localAlbums.distinctBy { it.title to it.artist })
                 .filter { it.title.isNotBlank() }
         }
-    val playlists = lists.filter { list -> list.name.contains(term, true) && links.any { link -> link.list == list.name && library.any { it.track.id == link.id && it.track.source == source && it.track.remote != null } } }
+    val playlists = lists.filter { list -> list.name.contains(term, true) && (combined || links.any { link -> link.list == list.name && library.any { it.track.id == link.id && it.track.source == source && it.track.remote != null } }) }
     val state = rememberLazyListState()
     LaunchedEffect(term, browse, tab, source) { state.scrollToItem(0) }
     fun choose(value: String) {
@@ -275,7 +287,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
         }
     }
     if (section.isNotEmpty() || album != null) {
-        DiscoveryScreen(vm,section,album,library,more, source) {
+        DiscoveryScreen(vm,section,album,library,more, if (combined) playbackSources(vm.c).firstOrNull() ?: Sources.YANDEX else source) {
             section = ""
             album = null
         }
@@ -338,7 +350,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             itemsIndexed(
-                listOf(Sources.YANDEX, Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE)
+                listOf(ALL_SOURCES, Sources.YANDEX, Sources.SOUNDCLOUD, Sources.SPOTIFY, Sources.YOUTUBE)
             ) { _, src ->
                 Box(
                     Modifier.clip(RoundedCornerShape(15.dp))
@@ -353,7 +365,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
         Spacer(Modifier.height(8.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             itemsIndexed(
-                listOf(if (home) "Везде" else "Все", "Треки", "Артисты", "Альбомы", "Плейлисты")
+                listOf(if (home) "Обзор" else "Все", "Треки", "Артисты", "Альбомы", "Плейлисты")
             ) { i, label ->
                 val count = listOf(0, hits.size, artists.size, albums.size, playlists.size)[i]
                 Box(
@@ -370,6 +382,8 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                 }
             }
         }
+        if (combined && home && tab == 0)
+            Text("Поиск по медиатеке и подключённым сервисам", color = Ink, fontSize = 12.sp)
         if (loading && !home) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (!home && searchError.isNotEmpty() && !link) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -495,10 +509,10 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                                     overflow = TextOverflow.Ellipsis,
                                     fontWeight = FontWeight.Medium,
                                 )
-                                val credits = online?.songs?.firstOrNull { it.id == t.remote }
+                                val credits = online?.songs?.firstOrNull { it.id == t.remote && it.source == t.source }
                                     ?.performers.orEmpty().ifEmpty {
                                         listOfNotNull(artists.firstOrNull { it.name.equals(t.artist,true) }
-                                            ?: t.artist.takeIf { it.isNotBlank() }?.let { Performer(null,it) })
+                                            ?: t.artist.takeIf { it.isNotBlank() }?.let { Performer(null,it, source = t.source) })
                                     }
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState())) {
@@ -511,7 +525,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                                         }
                                     }
                                     if (t.ms > 0) Text(" · "+clock(t.ms),color = Ink,fontSize = 13.sp)
-                                    if (t.source != Sources.YANDEX) {
+                                    if (t.remote != null && (combined || t.source != Sources.YANDEX)) {
                                         Spacer(Modifier.width(7.dp))
                                         ServiceBadge(t.source)
                                     }
