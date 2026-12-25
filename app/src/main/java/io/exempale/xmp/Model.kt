@@ -645,7 +645,9 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
         val url =
             try {
                 stationId?.let { medved("tracks/$it").stationAudio() }
-            } catch (_: java.io.FileNotFoundException) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: java.io.IOException) {
                 null
             }
         currentCoroutineContext().ensureActive()
@@ -662,34 +664,11 @@ class Model @Inject constructor(val repo: Repository) : ViewModel() {
                 }
                 return
             }
-            val local =
-                (songs.value + device.value).firstOrNull {
-                    it.path != null && song.matches(it.track.title, it.track.artist)
-                }
-            if (local != null) {
-                play(listOf(local), source = "Радио")
-                return
-            }
-            for (source in connectedSyncSources(c)) {
-                val match =
-                    try {
-                        repo.provider(source).search(song.query).songs.firstOrNull {
-                            song.matches(it.title, it.artist)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                if (ticket != generation) return
-                val item = match?.let { streamItem(repo, it) }
-                if (ticket != generation) return
-                if (item != null) {
-                    playMedia(listOf(item), source = "Радио")
-                    return
-                }
-            }
-            notice.value = "У станции нет демо, точную запись найти не удалось"
+            val replacement = repo.historyRecording(song, songs.value + device.value)
+            currentCoroutineContext().ensureActive()
+            if (ticket != generation) return
+            if (replacement != null) playMedia(listOf(replacement), source = "Радио")
+            else notice.value = HISTORY_UNAVAILABLE
             return
         }
         val item =

@@ -5,6 +5,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RadioTest {
+    @Test fun expiredHistoryPreviewIsUnavailable() {
+        val track = obj("""{"preview_url":"https://example.org/a.mp3?hdnea=exp=1798153353~acl=/a*~data=x"}""")
+        assertNull(track.stationAudio(1798153354))
+        assertNull(track.stationAudio(1798153345))
+        assertNotNull(track.stationAudio(1798153300))
+    }
+
+    @Test fun fallsThroughToValidPreview() {
+        val track = obj("""{"custom_clip_url":"https://example.org/a?expires=1700000000","preview_url":"/uploads/b.mp3"}""")
+        assertEquals("https://www.radiomedved.ru/uploads/b.mp3", track.stationAudio(1798153354))
+    }
+
+    @Test fun creditOrderMayDifferButMustIncludeEveryone() {
+        val row = AirSong("One", "A/B", null, null)
+        assertTrue(row.matches("One", "B, A"))
+        assertFalse(row.matches("One", "B"))
+        assertFalse(row.matches("One (live)", "B, A"))
+    }
+
     @Test fun liveChannelsUseSeparateStreamsAndMetadata() {
         val zoomer = Broadcast.ZOOMER
         assertEquals("https://air.radiomedved.ru/mzr320_main", zoomer.url)

@@ -52,7 +52,13 @@ internal data class AirSong(
         return key(title).isNotEmpty() &&
             key(title) == key(name) &&
             key(artist).isNotEmpty() &&
-            key(artist) == key(by)
+            (key(artist) == key(by) || credits(artist) == credits(by))
+    }
+
+    private fun credits(raw: String): List<String> {
+        return raw.split('/', ',', '&', ';').map { part ->
+            part.lowercase().replace('ё', 'е').filter { it.isLetterOrDigit() }
+        }.filter { it.isNotBlank() }.sorted()
     }
 }
 
@@ -98,9 +104,18 @@ internal fun JsonObject.airSong(): AirSong? {
     )
 }
 
-internal fun JsonObject.stationAudio(): String? {
+private val expiry = Regex("""(?:^|[?&~=])(?:exp|expires)=(\d{10,13})(?:[~&]|$)""", RegexOption.IGNORE_CASE)
+
+internal fun JsonObject.stationAudio(now: Long = Instant.now().epochSecond): String? {
     val track = get("track") as? JsonObject ?: this
-    return track.field("custom_clip_url").web() ?: track.field("preview_url").web()
+    return listOf("custom_clip_url", "preview_url").firstNotNullOfOrNull { field ->
+        val url = track.field(field).web() ?: return@firstNotNullOfOrNull null
+        val uri = runCatching { URI(url) }.getOrNull() ?: return@firstNotNullOfOrNull null
+        if (uri.host == null || uri.userInfo != null) return@firstNotNullOfOrNull null
+        val deadline = expiry.find(uri.query.orEmpty())?.groupValues?.get(1)?.toLongOrNull()
+        val seconds = deadline?.let { if (it >= 1000000000000L) it / 1000 else it }
+        url.takeIf { seconds == null || seconds > now + 15 }
+    }
 }
 
 internal fun JsonObject.airHistory(now: AirSong?) =

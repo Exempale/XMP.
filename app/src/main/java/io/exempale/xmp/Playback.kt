@@ -143,6 +143,35 @@ private suspend fun Repository.streamUrls(remoteId: String, source: String): Lis
 }
 
 /** Элемент очереди для стрима трека сервиса: mediaId вида <код источника>-<id трека>. */
+internal const val HISTORY_UNAVAILABLE =
+    "Демо недоступно. В медиатеке и подключённых сервисах такой записи нет."
+
+internal suspend fun Repository.historyRecording(song: AirSong, library: List<Song>): MediaItem? {
+    val local = library.firstOrNull {
+        !it.path.isNullOrBlank() && song.matches(it.track.title, it.track.artist)
+    }
+    if (local != null) return local.item()
+    val sources = connectedSyncSources(context).toMutableList()
+    // Playback-only accounts can search even when likes cannot be synchronized.
+    if ("ya" !in sources && context.getSharedPreferences("private", 0).contains("auth")) sources += "ya"
+    for (source in sources) {
+        try {
+            val matches = provider(source).search(song.query).songs.filter {
+                song.matches(it.title, it.artist)
+            }
+            for (match in matches.take(2)) {
+                currentCoroutineContext().ensureActive()
+                streamItem(this, match)?.let { return it }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The other connected catalogs remain available.
+        }
+    }
+    return null
+}
+
 suspend fun streamItem(
     repo: Repository,
     r: io.exempale.provider.Remote,
@@ -1977,6 +2006,28 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     override fun onPlayerError(error: PlaybackException) {
         val failed = player.currentMediaItem
+        if (failed != null && failed.mediaId.startsWith("stream-medved-track-") &&
+            error.errorCode in setOf(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE)) {
+            val metadata = failed.mediaMetadata
+            val song = AirSong(metadata.title.toString(), metadata.artist.toString(), null, null)
+            val index = player.currentMediaItemIndex
+            val ticket = waveTicket
+            scope.launch {
+                yield()
+                val replacement = repo.historyRecording(song, songs)
+                if (ticket != waveTicket || player.currentMediaItem != failed ||
+                    player.currentMediaItemIndex != index || player.playerError !== error) return@launch
+                if (replacement == null) {
+                    Audio.error.value = HISTORY_UNAVAILABLE
+                    return@launch
+                }
+                Audio.error.value = ""
+                player.replaceMediaItem(index, replacement)
+                player.prepare()
+            }
+            return
+        }
         val urls = failed?.localConfiguration?.uri?.let { youtubeAlternates.remove(it.toString()) }
         if (failed != null && !urls.isNullOrEmpty() && player.currentPosition < 1000L) {
             if (urls.size > 1) youtubeAlternates.put(urls.first(), urls.drop(1))
