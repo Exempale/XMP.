@@ -525,15 +525,30 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 val part = File(dir, "track.$ext")
                 try {
                     netCheck()
-                    dao.progress(id, "Загрузка · $label", 0)
-                    pull(url, part, ownRedirects) { read, _ ->
-                        if (dao.progress(id, "Загрузка · $label", read) == 0) throw Paused()
-                        netCheck()
+                    if (dao.progress(id, "Загрузка · $label", 0) == 0) throw Paused()
+                    val marker = if (source == Sources.YOUTUBE) File(dir, "track.$ext.etag") else null
+                    var retry = marker != null
+                    while (true) {
+                        try {
+                            pull(url, part, ownRedirects, marker) { read, total ->
+                                val percent = if (total > 0) " · " + (100 * read / total) + "%" else ""
+                                if (dao.progress(id, "Загрузка · $label$percent", read) == 0) throw Paused()
+                                netCheck()
+                            }
+                            break
+                        } catch (e: IOException) {
+                            if (!retry || e.message == "wifi" ||
+                                e.message == "HTTP 429" || marker?.isFile != true) throw e
+                            retry = false
+                            kotlinx.coroutines.delay(750)
+                            netCheck()
+                        }
                     }
+                    marker?.delete()
                     if (!isAudio(part)) throw IOException("не аудио")
                     val hash = sha256File(part)
                     ensureActive()
-                    dao.progress(id, "Импорт", part.length())
+                    if (dao.progress(id, "Импорт", part.length()) == 0) throw Paused()
                     val bytes = part.length()
                     val actualExt = audioExtension(part) ?: throw IOException("не аудио")
                     val destination = File(repo.dir, "${track.id}-$hash.$actualExt")
@@ -556,7 +571,8 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     throw e
                 } catch (e: Exception) {
                     last = e
-                    part.delete()
+                    if (source != Sources.YOUTUBE || e !is IOException ||
+                        !File(dir, "track.$ext.etag").isFile) part.delete()
                     return false
                 }
             }
@@ -577,8 +593,13 @@ class FetchAudio(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                             last = e
                             emptyList()
                         }
-                    for (u in urls) if (attempt(u, tier.ext, tier.label))
-                        return@withContext Result.success()
+                    for (u in urls.distinct()) {
+                        if (attempt(u, tier.ext, tier.label)) return@withContext Result.success()
+                        if (last?.message == "wifi") {
+                            dao.progress(id, "Ожидание Wi-Fi", 0)
+                            return@withContext Result.retry()
+                        }
+                    }
                 }
                 // Запасной путь для Яндекса — классический download-info с подписанным XML.
                 if (source == "ya") {
@@ -712,10 +733,21 @@ private fun audioExtension(f: File): String? {
  * внутри *.yandex.*; другим сервисам разрешены их CDN, а локальному мосту Spotify — http на
  * 127.0.0.1.
  */
+internal fun strongTag(value: String?): String? =
+    value?.takeIf { it.length in 2..512 && it.first() == '"' && it.last() == '"' &&
+        it.drop(1).dropLast(1).all { ch -> ch.code in 33..126 && ch != '"' } }
+
+internal fun checkedTail(tag: String?, actual: String?, range: String?, offset: Long, size: Long): Long? {
+    if (offset <= 0 || tag == null || strongTag(actual) != tag) return null
+    val total = try { resumedLength(range, offset, size) } catch (_: IOException) { return null }
+    return total.takeIf { range == "bytes $offset-" + (total - 1) + "/$total" }
+}
+
 private suspend fun pull(
     url: String,
     part: File,
-    yandexOnly: Boolean = true,
+    yandexOnly: Boolean,
+    marker: File?,
     onChunk: suspend (Long, Long) -> Unit,
 ): Long {
     var target = url
@@ -731,6 +763,17 @@ private suspend fun pull(
             c.readTimeout = 16000
             c.instanceFollowRedirects = false
             c.setRequestProperty("Accept-Encoding", "identity")
+            val key = marker?.let {
+                MessageDigest.getInstance("SHA-256").digest(target.toByteArray())
+                    .joinToString("") { b -> "%02x".format(b) }
+            }
+            val saved = marker?.takeIf { it.isFile }?.readText()
+            val tag = saved?.takeIf { it.startsWith("$key ") }?.substringAfter(' ')?.let(::strongTag)
+            val offset = if (tag != null) part.length() else 0L
+            if (offset > 0) {
+                c.setRequestProperty("Range", "bytes=$offset-")
+                c.setRequestProperty("If-Range", tag)
+            }
             val status = c.responseCode
             if (status in 300..399) {
                 val loc = c.getHeaderField("Location") ?: throw IOException()
@@ -751,30 +794,43 @@ private suspend fun pull(
                 continue
             }
             if (status >= 500 || status == 429) throw IOException("HTTP $status")
-            require(status == 200) { "HTTP $status" }
-            val total = c.contentLengthLong
+            val actual = strongTag(c.getHeaderField("ETag"))
+            val tail = if (status == 206)
+                checkedTail(tag, actual, c.getHeaderField("Content-Range"), offset, c.contentLengthLong)
+            else null
+            if (offset > 0 && (status == 416 || status == 206 && tail == null)) {
+                check(marker?.delete() == true)
+                c.disconnect()
+                continue
+            }
+            require(status == 200 || tail != null) { "HTTP $status" }
+            val total = tail ?: c.contentLengthLong
             val dir = requireNotNull(part.parentFile)
-            require(total <= 536870912 && dir.availableBytesNow() > maxOf(total, 0L) + 67108864)
-            var read = 0L
+            require(total <= 536870912 && dir.availableBytesNow() > maxOf(total - part.length(), 0L) + 67108864)
+            var read = if (tail == null) 0L else offset
             c.inputStream.use { input ->
-                FileOutputStream(part, false).use { output ->
+                FileOutputStream(part, tail != null).use { output ->
+                    if (marker != null && tail == null) {
+                        if (actual == null) marker.delete() else marker.writeText("$key $actual")
+                    }
                     val buf = ByteArray(65536)
                     var last = 0L
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val n = input.read(buf)
                         if (n < 0) break
+                        require(read + n <= 536870912 && (total < 0 || read + n <= total))
                         output.write(buf, 0, n)
                         read += n
                         if (android.os.SystemClock.elapsedRealtime() - last > 500) {
-                            require(read <= 536870912 && dir.availableBytesNow() > read + 33554432)
+                            require(read <= 536870912 && dir.availableBytesNow() > 33554432)
                             onChunk(read, total)
                             last = android.os.SystemClock.elapsedRealtime()
                         }
                     }
                 }
             }
-            require(total < 0 || read == total)
+            if (total >= 0 && read != total) throw IOException("Incomplete download")
             require(read > 16384)
             return read
         }

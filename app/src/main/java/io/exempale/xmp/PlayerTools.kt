@@ -19,8 +19,6 @@ import androidx.compose.ui.unit.*
 import androidx.media3.common.Player
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.math.abs
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -86,7 +84,8 @@ internal fun loadWords(context: android.content.Context, t: Track, query: Track?
                 cache.put(key, it)
                 return it
             }
-    val lines = fetchWords(query ?: t)
+    val target = query ?: t
+    val lines = lookupLyrics(target) { fetchWords(target) }
     if (lines.isNotEmpty()) {
         val temp = java.io.File.createTempFile("lrc", ".tmp", folder)
         try {
@@ -130,17 +129,7 @@ private fun requestLyrics(t: Track, artist: String, title: String): List<Verse> 
             .appendQueryParameter("track_name", title)
             .build()
             .toString()
-    val connection = URL(url).openConnection() as HttpURLConnection
-    connection.connectTimeout = 4500
-    connection.readTimeout = 6500
-    connection.setRequestProperty("User-Agent", "XMP/" + BuildConfig.VERSION_NAME + " Android")
-    val rows =
-        try {
-            if (connection.responseCode == 404) return emptyList()
-            JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
-        } finally {
-            connection.disconnect()
-        }
+    val rows = JSONArray(lyricResponse(url) ?: return emptyList())
     val matches =
         (0 until rows.length())
             .map { rows.getJSONObject(it) }
@@ -419,7 +408,7 @@ private fun Words(track: Track, player: Player, pos: Long) {
                     state.animateScrollToItem(active, -state.layoutInfo.viewportSize.height / 3)
             }
             Text(
-                (if (custom) "Мой файл" else "LRCLIB") +
+                (if (custom) "Мой файл" else verses.first().provider) +
                     if (synced) "  ·  Синхронный текст" else "  ·  Без синхронизации",
                 fontSize = 12.sp,
                 color = Ink,

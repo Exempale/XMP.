@@ -331,7 +331,7 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen: () -> Unit) 
                 ProfileSwitch("Искать текст заранее", config[autoLyricsKey] != false) {
                     vm.setting(autoLyricsKey.name, it)
                 }
-                Text("При старте трека XMP отправляет в LRCLIB название и исполнителя для поиска текста.", color = Ink, fontSize = 12.sp)
+                Text("XMP ищет текст в LRCLIB, затем в LyricsPlus и lyrics.ovh. При поиске передаются название и исполнитель, в LyricsPlus также альбом и длительность.", color = Ink, fontSize = 12.sp)
                 ProfileSwitch("Автозамена источника", config[replacementKey] != false) {
                     vm.setting(replacementKey.name, it)
                 }

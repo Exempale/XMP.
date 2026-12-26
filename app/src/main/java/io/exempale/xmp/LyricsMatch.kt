@@ -24,7 +24,7 @@ internal fun Track.lyricMatch(name: String, by: String, duration: Long): Boolean
         keyOf(lyricArtist(artist)) == keyOf(lyricArtist(by))
 }
 
-@kotlinx.serialization.Serializable internal data class Verse(val time: Long?, val words: String)
+@kotlinx.serialization.Serializable internal data class Verse(val time: Long?, val words: String, val provider: String = "LRCLIB")
 private val stamp = Regex("""\[(\d{1,5}):([0-5]\d)(?:[.:](\d{1,3}))?]""")
 private val offset = Regex("""(?i)\[offset:([+-]?\d{1,8})]""")
 
