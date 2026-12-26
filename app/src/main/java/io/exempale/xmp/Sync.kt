@@ -141,6 +141,9 @@ suspend fun Repository.merge(remote: Remote, liked: Boolean): Track =
         val t =
             old?.withFavorite(favorite, pending?.stamp ?: System.currentTimeMillis())?.copy(
                 remote = remote.id,
+                title = old.title.recoverText(remote.title),
+                artist = old.artist.recoverText(remote.artist),
+                album = old.album.recoverText(remote.album),
                 art = if (source == Sources.YOUTUBE && remote.cover != null &&
                     old.needsYoutubeCoverUpdate(dir)
                 ) remote.cover else old.art ?: remote.cover,
@@ -163,9 +166,9 @@ suspend fun Repository.merge(remote: Remote, liked: Boolean): Track =
         val merged =
             if (old != null && dao.audio(t.id) == null)
                 t.copy(
-                    title = remote.title,
-                    artist = remote.artist,
-                    album = remote.album,
+                    title = remote.title.recoverText(old.title),
+                    artist = remote.artist.recoverText(old.artist),
+                    album = remote.album.recoverText(old.album),
                     ms = remote.ms,
                     genre = remote.genre,
                     year = remote.year,

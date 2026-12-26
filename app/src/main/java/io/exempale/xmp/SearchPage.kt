@@ -505,6 +505,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(
                                     t.title,
+                                    fontFamily = labelFont,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     fontWeight = FontWeight.Medium,
@@ -521,7 +522,7 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                                             Text(credit.name, Modifier.clickable {
                                                 commit()
                                                 path.add(credit)
-                                            },color = Ink,fontSize = 13.sp,maxLines = 1)
+                                            },color = Ink,fontFamily = labelFont,fontSize = 13.sp,maxLines = 1)
                                         }
                                     }
                                     if (t.ms > 0) Text(" · "+clock(t.ms),color = Ink,fontSize = 13.sp)

@@ -328,6 +328,7 @@ fun Mini(
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(
                         track?.title.orEmpty(),
+                        fontFamily = labelFont,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         fontSize = 15.sp,
@@ -335,6 +336,7 @@ fun Mini(
                     )
                     Text(
                         track?.artist.orEmpty(),
+                        fontFamily = labelFont,
                         color = Ink,
                         fontSize = 12.sp,
                         maxLines = 1,

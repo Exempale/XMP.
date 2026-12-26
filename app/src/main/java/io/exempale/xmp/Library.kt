@@ -454,7 +454,7 @@ class Repository @Inject constructor(@ApplicationContext val context: Context) {
                         r.setDataSource(temp.path)
                         fun tag(k: Int) = r.extractMetadata(k)?.trim()
                         require(tag(16) == "yes")
-                        val title = tag(7) ?: name
+                        val title = tag(7).orEmpty().recoverText(name)
                         val artist = tag(2) ?: "Неизвестный исполнитель"
                         val ms = tag(9)?.toLongOrNull() ?: 0
                         val match =

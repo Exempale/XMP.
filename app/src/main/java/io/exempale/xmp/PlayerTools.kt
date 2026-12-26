@@ -53,29 +53,41 @@ fun TrackTransition(track: Track?, modifier: Modifier, content: @Composable (Tra
     }
 }
 
-@kotlinx.serialization.Serializable private data class Verse(val time: Long?, val words: String)
+private fun lyricsKey(t: Track): String {
+    val identity = if (t.id.startsWith("stream-"))
+        listOf(t.id, t.artist, t.title).joinToString("\u0000")
+    else trackKey(t.source, t.remote) ?: t.id
+    return digest(identity.toByteArray())
+}
 
-private val stamp = Regex("""\[(\d+):(\d{2})(?:[.:](\d{1,3}))?]""")
+private fun customLyrics(context: android.content.Context, t: Track) =
+    java.io.File(context.filesDir, "lyrics/" + lyricsKey(t) + ".user")
+
 private val cache = android.util.LruCache<String, List<Verse>>(30)
 
-private fun loadWords(context: android.content.Context, t: Track): List<Verse> {
-    val identity = trackKey(t.source, t.remote) ?: t.id
-    val key = digest(identity.toByteArray())
-    cache.get(key)?.let {
+internal val autoLyricsKey = booleanPreferencesKey("autoLyrics")
+internal val voiceLyricsKey = booleanPreferencesKey("voiceLyrics")
+
+internal fun loadWords(context: android.content.Context, t: Track, query: Track? = null): List<Verse> {
+    val refresh = query != null
+    val custom = customLyrics(context, t)
+    if (custom.isFile) return parseLyrics(custom.readText())
+    val key = lyricsKey(t)
+    if (!refresh) cache.get(key)?.let {
         return it
     }
     val folder = java.io.File(context.filesDir, "lyrics").apply { mkdirs() }
     val file = java.io.File(folder, key)
     val json = kotlinx.serialization.json.Json
     val format = kotlinx.serialization.builtins.ListSerializer(Verse.serializer())
-    if (file.isFile)
+    if (!refresh && file.isFile)
         runCatching { json.decodeFromString(format, file.readText()) }
             .getOrNull()
             ?.let {
                 cache.put(key, it)
                 return it
             }
-    val lines = fetchWords(t)
+    val lines = fetchWords(query ?: t)
     if (lines.isNotEmpty()) {
         val temp = java.io.File.createTempFile("lrc", ".tmp", folder)
         try {
@@ -98,19 +110,34 @@ fun keepLyrics(context: android.content.Context, track: Track) {
 }
 
 private fun fetchWords(t: Track): List<Verse> {
+    val queries = listOf(
+        t.artist to t.title,
+        lyricArtist(t.artist) to lyricTitle(t.title),
+        "" to lyricTitle(t.title),
+    ).distinct()
+    for ((artist, title) in queries) {
+        if (title.isBlank() || title.damagedText()) continue
+        val verses = requestLyrics(t, artist, title)
+        if (verses.isNotEmpty()) return verses
+    }
+    return emptyList()
+}
+
+private fun requestLyrics(t: Track, artist: String, title: String): List<Verse> {
     val url =
         "https://lrclib.net/api/search".toUri()
             .buildUpon()
-            .appendQueryParameter("artist_name", t.artist)
-            .appendQueryParameter("track_name", t.title)
+            .apply { if (artist.isNotBlank()) appendQueryParameter("artist_name", artist) }
+            .appendQueryParameter("track_name", title)
             .build()
             .toString()
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 4500
     connection.readTimeout = 6500
-    connection.setRequestProperty("User-Agent", "XMP/0.25 Android")
+    connection.setRequestProperty("User-Agent", "XMP/" + BuildConfig.VERSION_NAME + " Android")
     val rows =
         try {
+            if (connection.responseCode == 404) return emptyList()
             JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
         } finally {
             connection.disconnect()
@@ -119,40 +146,22 @@ private fun fetchWords(t: Track): List<Verse> {
         (0 until rows.length())
             .map { rows.getJSONObject(it) }
             .filter {
-                it.optString("trackName").trim().equals(t.title.trim(), true) &&
-                    it.optString("artistName").trim().equals(t.artist.trim(), true)
+                t.lyricMatch(it.optString("trackName"), it.optString("artistName"),
+                    (it.optDouble("duration", 0.0) * 1000).toLong())
             }
             .sortedBy { abs(it.optDouble("duration") * 1000 - t.ms) }
     var plain = ""
     for (row in matches) {
         if (plain.isBlank() && !row.isNull("plainLyrics")) plain = row.optString("plainLyrics")
+        if (row.isNull("syncedLyrics")) continue
+        val verses = parseLyrics(row.getString("syncedLyrics"))
+        if (plain.isBlank()) plain = verses.joinToString("\n") { it.words }
         if (
-            row.isNull("syncedLyrics") ||
                 t.ms <= 0 ||
                 abs(row.optDouble("duration", 0.0) * 1000 - t.ms) > 3500
         )
             continue
-        val verses =
-            row.getString("syncedLyrics")
-                .lines()
-                .flatMap { line ->
-                    val text = stamp.replace(line, "").trim()
-                    stamp
-                        .findAll(line)
-                        .map { m ->
-                            val (_, minutes, seconds, fraction) = m.groupValues
-                            Verse(
-                                minutes.toLong() * 60000 +
-                                    seconds.toLong() * 1000 +
-                                    fraction.padEnd(3, '0').toLong(),
-                                text,
-                            )
-                        }
-                        .toList()
-                }
-                .filter { it.words.isNotBlank() }
-                .sortedBy { it.time }
-        if (verses.isNotEmpty()) return verses
+        if (verses.firstOrNull()?.time != null) return verses
     }
     return plain.lines().filter { it.isNotBlank() }.map { Verse(null, it) }
 }
@@ -196,7 +205,7 @@ fun PlayerTools(
             when (sheet) {
                 3 -> QueuePanel(vm, player)
                 0 ->
-                    key(track?.id) {
+                    key(track?.id, track?.artist, track?.title) {
                         if (track != null)
                             Words(track.copy(ms = player.displayDuration(track.ms)), player, pos)
                     }
@@ -315,22 +324,100 @@ private fun Words(track: Track, player: Player, pos: Long) {
     var retry by remember { mutableIntStateOf(0) }
     var lines by remember { mutableStateOf<List<Verse>?>(null) }
     var error by remember { mutableStateOf(false) }
+    var custom by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf(false) }
+    var lookup by remember { mutableStateOf<Track?>(null) }
+    if (edit) {
+        var title by remember { mutableStateOf((lookup ?: track).title) }
+        var artist by remember { mutableStateOf((lookup ?: track).artist) }
+        AlertDialog(onDismissRequest = { edit = false },
+            title = { Text("Поиск текста") },
+            text = {
+                Column {
+                    OutlinedTextField(title, { title = it }, label = { Text("Название") }, singleLine = true)
+                    OutlinedTextField(artist, { artist = it }, label = { Text("Исполнитель") }, singleLine = true)
+                    Text("Теги трека останутся прежними", color = Ink, fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    lookup = track.copy(title = title.trim(), artist = artist.trim())
+                    edit = false
+                    retry++
+                }, enabled = title.isNotBlank() && artist.isNotBlank()) { Text("Найти") }
+            },
+            dismissButton = { TextButton({ edit = false }) { Text("Отмена") } })
+    }
     LaunchedEffect(track.id, track.ms, retry) {
+        lines = null
+        custom = withContext(Dispatchers.IO) { customLyrics(context, track).isFile }
         error = false
         try {
-            lines = withContext(Dispatchers.IO) { loadWords(context, track) }
+            val query = lookup
+            val pending = Audio.engine?.lyrics?.existing(track.id)
+            lines = if (retry == 0 && !custom && pending != null && !pending.isCancelled)
+                try {
+                    pending.await()
+                } catch (e: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    withContext(Dispatchers.IO) { loadWords(context, track) }
+                }
+            else withContext(Dispatchers.IO) { loadWords(context, track, query) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             error = true
         }
     }
+    val scope = rememberCoroutineScope()
+    var problem by remember { mutableStateOf(false) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val text = requireNotNull(context.contentResolver.openInputStream(uri)).use(::readLyricFile)
+                    val target = customLyrics(context, track)
+                    target.parentFile?.mkdirs()
+                    val temp = java.io.File.createTempFile("lyrics", ".tmp", target.parentFile)
+                    try {
+                        temp.writeText(text)
+                        check(temp.renameTo(target))
+                    } finally {
+                        temp.delete()
+                    }
+                }
+                problem = false
+                retry++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                problem = true
+            }
+        }
+    }
+    Row {
+        TextButton({ picker.launch(arrayOf("*/*")) }) { Text("Открыть LRC / TXT") }
+        if (!custom) TextButton({ edit = true }) { Text("Уточнить поиск") }
+        if (custom) TextButton({
+            if (customLyrics(context, track).delete()) retry++
+        }) { Text("Вернуть автопоиск") }
+    }
+    if (problem) Text("Нужен текст UTF-8 или UTF-16 с BOM, до 1 МБ", color = Ink)
+    val speech by voiceResult.collectAsStateWithLifecycle()
     val verses = lines
     when {
         error ->
             TextButton({ retry++ }) { Text("Не удалось загрузить текст · Повторить", color = Red) }
         verses == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Red)
-        verses.isEmpty() -> Text("Текст пока недоступен", color = Ink)
+        verses.isEmpty() && speech.id == track.id && !speech.failed -> {
+            Text("Whisper · распознавание на устройстве, возможны ошибки", color = Ink, fontSize = 12.sp)
+            if (speech.text.isBlank()) Text("Слушаю вокал… Первые строки появятся по мере воспроизведения.", color = Ink)
+            else Text(speech.text, Modifier.fillMaxWidth().heightIn(max = 360.dp)
+                .verticalScroll(rememberScrollState()), fontSize = 21.sp, fontFamily = labelFont)
+        }
+        verses.isEmpty() -> TextButton({ retry++ }) { Text("Текст пока недоступен · Повторить", color = Ink) }
         else -> {
             val state = rememberLazyListState()
             val synced = verses.first().time != null
@@ -340,7 +427,8 @@ private fun Words(track: Track, player: Player, pos: Long) {
                     state.animateScrollToItem(active, -state.layoutInfo.viewportSize.height / 3)
             }
             Text(
-                if (synced) "LRCLIB  ·  Синхронный текст" else "LRCLIB  ·  Без синхронизации",
+                (if (custom) "Мой файл" else "LRCLIB") +
+                    if (synced) "  ·  Синхронный текст" else "  ·  Без синхронизации",
                 fontSize = 12.sp,
                 color = Ink,
             )
@@ -369,6 +457,7 @@ private fun Words(track: Track, player: Player, pos: Long) {
                             line.time?.let { player.seekTo(it) }
                         },
                         color = color,
+                        fontFamily = labelFont,
                         fontSize = 24.sp,
                         lineHeight = 31.sp,
                         fontWeight = FontWeight.Bold,

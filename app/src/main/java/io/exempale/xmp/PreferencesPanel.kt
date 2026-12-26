@@ -25,7 +25,8 @@ import kotlinx.coroutines.flow.*
 import org.json.JSONObject
 
 private val accents =
-    listOf(0xffff3030, 0xffff8533, 0xffed4085, 0xff9061ee, 0xff357afb, 0xff009f91, 0xff53aa49).map {
+    listOf(0xffff3030, 0xffff8533, 0xffed4085, 0xff9061ee, 0xff357afb, 0xff009f91, 0xff53aa49,
+        0xffffbf38, 0xffff786f, 0xffce81ff, 0xff97baff, 0xff26c7e8, 0xff54dfad, 0xffb7c3d6).map {
         Color(it)
     }
 val rmsEnabledKey = booleanPreferencesKey("norm")
@@ -64,17 +65,15 @@ internal fun rememberCoverColors(art: String?): Pair<Color, Color>? {
                 .size(48).allowHardware(false).build()
             val bitmap = Coil.imageLoader(context).execute(request).drawable?.toBitmap(48, 48)
                 ?: return@withContext null
-            val bins = FloatArray(36)
+            val sampler = CoverSampler()
             val hsv = FloatArray(3)
             for (x in 0 until bitmap.width) for (y in 0 until bitmap.height) {
                 val pixel = bitmap[x, y]
                 if (android.graphics.Color.alpha(pixel) < 128) continue
                 android.graphics.Color.colorToHSV(pixel, hsv)
-                if (hsv[2] > .18f && hsv[1] > .22f)
-                    bins[(hsv[0] / 10).toInt() % 36] += hsv[1] * hsv[2]
+                sampler.add(hsv[0], hsv[1], hsv[2])
             }
-            val (first, second) = paletteBins(bins) ?: return@withContext null
-            Color.hsv(first * 10f + 5f, .77f, .92f) to Color.hsv(second * 10f + 5f, .62f, .80f)
+            sampler.colors()
         }
     }
     return palette
@@ -178,18 +177,20 @@ fun PersonalSettings(vm: Model, config: Preferences) {
                 onValueChangeFinished = { vm.setting("fadeSeconds", value.toInt()) },
             )
             HorizontalDivider(color = Line)
+            LabelFontPicker(vm)
             Text("Цвет акцента")
             val active = config[intPreferencesKey("accent")] ?: 0
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp), maxItemsInEachRow = 7) {
                 accents.forEachIndexed { index, color ->
                     Box(
-                        Modifier.size(32.dp).clip(CircleShape).background(color).clickable {
+                        Modifier.size(40.dp).clip(CircleShape).background(color).clickable {
                             vm.setting("accent", index)
                         },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (index == active)
-                            Icon(Icons.Outlined.Check, "Выбран", tint = Color.White)
+                            Icon(Icons.Outlined.Check, "Выбран", tint = if (color.luminance() > .3f) Color.Black else Color.White)
                     }
                 }
             }

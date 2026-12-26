@@ -927,7 +927,10 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     override fun onPlaybackStateChanged(state: Int) {
-        if (state == Player.STATE_ENDED) checkpoint(finish = true, end = true)
+        if (state == Player.STATE_ENDED) {
+            lyrics.finish()
+            checkpoint(finish = true, end = true)
+        }
         if (!wave && state == Player.STATE_READY) extendQueue()
         if (state == Player.STATE_ENDED && wave && startJob?.isActive != true)
             refreshCandidates(force = true)
@@ -1047,6 +1050,9 @@ class Playback : MediaLibraryService(), Player.Listener {
                         old.removeListener(this@Playback)
                         old.setAudioAttributes(AudioAttributes.DEFAULT, false)
                         old.pause()
+                        mainAudio?.lyrics = null
+                        mainAudio = nextAudio
+                        mainAudio?.lyrics = lyrics
                         player = second
                         blendDeck = null
                         player.repeatMode = old.repeatMode
@@ -1331,8 +1337,28 @@ class Playback : MediaLibraryService(), Player.Listener {
                 }
     }
 
+    internal val lyrics = LyricsSession(this, scope)
+    private var mainAudio: Reactive? = null
+    private var nextAudio: Reactive? = null
+
+    private fun startLyrics() {
+        val item = player.currentMediaItem ?: return
+        if (item.mediaId.isLiveRadio()) return
+        val current = currentTrack() ?: item.asSeed()?.track ?: item.recording().let {
+            if (it.title.isBlank() || item.mediaId.startsWith("stream-") &&
+                !item.mediaId.startsWith("stream-medved-track-")) return
+            Track(item.mediaId, it.title, it.artist, ms = it.ms)
+        }
+        lyrics.start(current.copy(id = item.mediaId))
+    }
+
     private fun buildDeck(focus: Boolean) =
-        ExoPlayer.Builder(this, Reactive(this))
+        ExoPlayer.Builder(this, Reactive(this).also {
+            if (focus) {
+                mainAudio = it
+                it.lyrics = lyrics
+            } else nextAudio = it
+        })
             .setMediaSourceFactory(
                 RadioSource(
                     DefaultMediaSourceFactory(
@@ -1395,6 +1421,18 @@ class Playback : MediaLibraryService(), Player.Listener {
         setupTransitions()
         Audio.engine = this
         player.addListener(this)
+        scope.launch {
+            settings.data.map { prefs ->
+                (prefs[autoLyricsKey] != false) to (prefs[voiceLyricsKey] != false)
+            }.distinctUntilChanged().collect { (enabled, recognition) ->
+                if (lyrics.enabled != enabled || lyrics.recognition != recognition) {
+                    lyrics.stop()
+                    lyrics.enabled = enabled
+                    lyrics.recognition = recognition
+                    if (player.isPlaying) startLyrics()
+                }
+            }
+        }
         scope.launch {
             var first = true
             repo.playable.collect { list ->
@@ -1782,6 +1820,10 @@ class Playback : MediaLibraryService(), Player.Listener {
                         }
                     ensureActive()
                     if (player.currentMediaItem?.mediaId != station.mediaId) break
+                    if (song != null && (song.title != radioSong?.title || song.artist != radioSong?.artist)) {
+                        lyrics.stop()
+                        lyrics.start(Track(station.mediaId, song.title, song.artist))
+                    }
                     radioSong = song
                     if (song?.art != radioArtUri) {
                         radioArtUri = song?.art
@@ -1950,6 +1992,7 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     private fun begin() {
+        startLyrics()
         val item = player.currentMediaItem ?: return
         val t = currentTrack()
         if (event == null) {
@@ -2069,7 +2112,9 @@ class Playback : MediaLibraryService(), Player.Listener {
             reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
         checkpoint(finish = true, end = auto, skip = !auto && player.playerError == null)
+        lyrics.stop()
         id = mediaItem?.mediaId
+        if (player.playWhenReady) startLyrics()
         val next = player.nextMediaItemIndex
         if (next != C.INDEX_UNSET && next != player.currentMediaItemIndex) {
             val upcoming = player.getMediaItemAt(next)
@@ -2211,6 +2256,7 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     override fun onDestroy() {
+        lyrics.stop()
         stopBlend()
         save()
         checkpoint(finish = true)

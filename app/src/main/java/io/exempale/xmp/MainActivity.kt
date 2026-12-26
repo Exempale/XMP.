@@ -140,7 +140,7 @@ fun App(vm: Model) {
         station -> air.song
         else -> radioNow(currentStation, true).song
     }
-    val song =
+    val originalSong =
         remember(id, p, catalog, all, device, live) {
             val parsed = parseTrackKey(id)
             catalog.find { it.track.id == id }
@@ -186,6 +186,18 @@ fun App(vm: Model) {
                     )
                 } else null
         }
+    val original = originalSong?.track
+    val corrected by produceState<Track?>(null, original, originalSong?.path) {
+        value = null
+        if (original != null && (original.title.damagedText() || original.artist.damagedText() ||
+                original.album.damagedText())) {
+            value = vm.repo.restoreLabels(original, originalSong.path)
+        }
+    }
+    val song = originalSong?.let { row ->
+        val fix = corrected?.takeIf { it.id == row.track.id }
+        if (fix == null) row else row.copy(track = row.track.repairLabels(fix.title, fix.artist, fix.album))
+    }
     val t = song?.track
     val selected by vm.selected.collectAsStateWithLifecycle()
     val widgetMenu by vm.widgetMenu.collectAsStateWithLifecycle()
@@ -555,6 +567,7 @@ fun PlayerScreen(
                     Column(Modifier.fillMaxWidth()) {
                         Text(
                             track?.title.orEmpty(),
+                            fontFamily = labelFont,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,

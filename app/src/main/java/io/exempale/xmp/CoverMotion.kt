@@ -58,3 +58,36 @@ internal fun CoverMotion(art: String?, playing: Boolean) {
         }
     })
 }
+
+// Accumulate the actual hues rather than replacing every cover with a vivid preset.
+internal class CoverSampler {
+    private val mass = FloatArray(36)
+    private val saturation = FloatArray(36)
+    private val brightness = FloatArray(36)
+    private val hue = FloatArray(36)
+
+    fun add(h: Float, s: Float, v: Float) {
+        if (v < .12f || s < .065f) return
+        val bin = (h / 10).toInt() % 36
+        val weight = (.25f + s) * v
+        mass[bin] += weight
+        saturation[bin] += s * weight
+        brightness[bin] += v * weight
+        hue[bin] += h * weight
+    }
+
+    fun colors(): Pair<Color, Color>? {
+        val votes = FloatArray(36) { i ->
+            if (mass[i] == 0f) 0f else mass[i] + .55f * (mass[(i+35)%36] + mass[(i+1)%36])
+        }
+        val (a, b) = paletteBins(votes) ?: return null
+        fun tone(i: Int, accent: Boolean): Color {
+            val sat = saturation[i] / mass[i]
+            val value = brightness[i] / mass[i]
+            return Color.hsv((hue[i] / mass[i]).coerceIn(0f, 360f),
+                (sat * 1.12f).coerceIn(.18f, .9f),
+                if (accent) value.coerceIn(.78f, .98f) else value.coerceIn(.48f, .86f))
+        }
+        return tone(a, true) to tone(b, false)
+    }
+}

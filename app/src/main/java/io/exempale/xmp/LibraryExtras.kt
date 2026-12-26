@@ -82,7 +82,7 @@ fun ArtistLinks(vm: Model, track: Track?, player: Player?, size: Int) {
     if (track == null) return
     val extras = player?.currentMediaItem?.takeIf { it.mediaId == track.id }?.mediaMetadata?.extras
     val names =
-        extras?.getStringArray("artistNames")?.toList().orEmpty().ifEmpty {
+        extras?.getStringArray("artistNames")?.toList().orEmpty().takeUnless { names -> names.any { it.damagedText() } }.orEmpty().ifEmpty {
             track.artist.split(", ")
         }
     val ids = extras?.getStringArray("artistIds")
@@ -100,6 +100,7 @@ fun ArtistLinks(vm: Model, track: Track?, player: Player?, size: Int) {
                 color = Ink,
                 maxLines = 1,
                 fontSize = size.sp,
+                fontFamily = labelFont,
                 lineHeight = (size + 3).sp,
                 overflow = TextOverflow.Ellipsis,
             )
