@@ -8,11 +8,10 @@ plugins {
 val yandexId = providers.gradleProperty("XMP_YANDEX_CLIENT_ID").orElse(providers.environmentVariable("XMP_YANDEX_CLIENT_ID")).orNull?.trim().orEmpty()
 require(yandexId.isEmpty() || yandexId.matches(Regex("[a-zA-Z0-9]{8,128}")))
 android {
- ndkVersion = "27.2.12479018"
  namespace="io.exempale.xmp"
  compileSdk { version = release(37) { minorApiLevel = 1 } }
  defaultConfig {
-    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=37; versionCode=71; versionName="0.71"
+    applicationId="io.exempale.xmp"; minSdk=26; targetSdk=37; versionCode=72; versionName="0.72"
     for (field in listOf("SPOTIFY_ID", "SOUNDCLOUD_ID", "SOUNDCLOUD_TOKEN_URL")) {
         val key = "XMP_" + field.replace("_ID", "_CLIENT_ID")
         val value = providers.gradleProperty(key).orElse(providers.environmentVariable(key)).orNull.orEmpty().trim()
@@ -23,9 +22,6 @@ android {
     manifestPlaceholders["YANDEX_CLIENT_ID"]=yandexId.ifBlank{"unconfiguredxmp"}
     buildConfigField("boolean","LOGIN_ENABLED",yandexId.isNotBlank().toString())
  }
- sourceSets["main"].assets.directories.add("build/speech/assets")
- sourceSets["main"].jniLibs.directories.add("build/speech/libs")
- androidResources.noCompress.add("bin")
  buildFeatures { compose=true; buildConfig=true }
  compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
 }
@@ -66,12 +62,3 @@ configurations.configureEach {
         }
     }
 }
-
-val speechSdk = androidComponents.sdkComponents.sdkDirectory
-val prepareVoice = tasks.register<Exec>("prepareVoice") {
-    inputs.dir("speech")
-    outputs.dirs("build/speech/assets", "build/speech/libs")
-    commandLine(if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3",
-        "speech/prepare.py", speechSdk.get().asFile.absolutePath)
-}
-tasks.named("preBuild") { dependsOn(prepareVoice) }

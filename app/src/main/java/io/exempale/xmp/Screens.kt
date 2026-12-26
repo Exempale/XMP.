@@ -275,7 +275,7 @@ fun LibraryScreen(vm: Model, all: List<Song>, search: Boolean, openSearch: () ->
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Btn(Icons.Outlined.MoreVert, "Действия") { vm.selected.value = s }
-                            if (t.remote != null) ServiceBadge(t.source)
+                            TrackBadge(t)
                         }
                     }
                 }

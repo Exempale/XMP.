@@ -928,7 +928,6 @@ class Playback : MediaLibraryService(), Player.Listener {
 
     override fun onPlaybackStateChanged(state: Int) {
         if (state == Player.STATE_ENDED) {
-            lyrics.finish()
             checkpoint(finish = true, end = true)
         }
         if (!wave && state == Player.STATE_READY) extendQueue()
@@ -1050,9 +1049,6 @@ class Playback : MediaLibraryService(), Player.Listener {
                         old.removeListener(this@Playback)
                         old.setAudioAttributes(AudioAttributes.DEFAULT, false)
                         old.pause()
-                        mainAudio?.lyrics = null
-                        mainAudio = nextAudio
-                        mainAudio?.lyrics = lyrics
                         player = second
                         blendDeck = null
                         player.repeatMode = old.repeatMode
@@ -1338,9 +1334,6 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     internal val lyrics = LyricsSession(this, scope)
-    private var mainAudio: Reactive? = null
-    private var nextAudio: Reactive? = null
-
     private fun startLyrics() {
         val item = player.currentMediaItem ?: return
         if (item.mediaId.isLiveRadio()) return
@@ -1353,12 +1346,7 @@ class Playback : MediaLibraryService(), Player.Listener {
     }
 
     private fun buildDeck(focus: Boolean) =
-        ExoPlayer.Builder(this, Reactive(this).also {
-            if (focus) {
-                mainAudio = it
-                it.lyrics = lyrics
-            } else nextAudio = it
-        })
+        ExoPlayer.Builder(this, Reactive(this))
             .setMediaSourceFactory(
                 RadioSource(
                     DefaultMediaSourceFactory(
@@ -1422,16 +1410,12 @@ class Playback : MediaLibraryService(), Player.Listener {
         Audio.engine = this
         player.addListener(this)
         scope.launch {
-            settings.data.map { prefs ->
-                (prefs[autoLyricsKey] != false) to (prefs[voiceLyricsKey] != false)
-            }.distinctUntilChanged().collect { (enabled, recognition) ->
-                if (lyrics.enabled != enabled || lyrics.recognition != recognition) {
+            settings.data.map { it[autoLyricsKey] != false }
+                .distinctUntilChanged().collect { enabled ->
                     lyrics.stop()
                     lyrics.enabled = enabled
-                    lyrics.recognition = recognition
                     if (player.isPlaying) startLyrics()
                 }
-            }
         }
         scope.launch {
             var first = true

@@ -63,7 +63,14 @@ fun TrackActions(vm: Model, original: Song, all: List<Song>, close: () -> Unit) 
                 .padding(horizontal = 17.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Art(t, Modifier.size(76.dp).clip(RoundedCornerShape(15.dp)))
+                Box {
+                    Art(t, Modifier.size(76.dp).clip(RoundedCornerShape(15.dp)))
+                    if (!t.id.startsWith("stream-")) {
+                        Box(Modifier.align(Alignment.BottomEnd).background(Panel, RoundedCornerShape(10.dp)).padding(3.dp)) {
+                            TrackBadge(t)
+                        }
+                    }
+                }
                 Column(Modifier.padding(start = 16.dp)) {
                     Text(t.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
                     Text(

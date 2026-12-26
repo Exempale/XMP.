@@ -66,7 +66,6 @@ private fun customLyrics(context: android.content.Context, t: Track) =
 private val cache = android.util.LruCache<String, List<Verse>>(30)
 
 internal val autoLyricsKey = booleanPreferencesKey("autoLyrics")
-internal val voiceLyricsKey = booleanPreferencesKey("voiceLyrics")
 
 internal fun loadWords(context: android.content.Context, t: Track, query: Track? = null): List<Verse> {
     val refresh = query != null
@@ -405,18 +404,11 @@ private fun Words(track: Track, player: Player, pos: Long) {
         }) { Text("Вернуть автопоиск") }
     }
     if (problem) Text("Нужен текст UTF-8 или UTF-16 с BOM, до 1 МБ", color = Ink)
-    val speech by voiceResult.collectAsStateWithLifecycle()
     val verses = lines
     when {
         error ->
             TextButton({ retry++ }) { Text("Не удалось загрузить текст · Повторить", color = Red) }
         verses == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Red)
-        verses.isEmpty() && speech.id == track.id && !speech.failed -> {
-            Text("Whisper · распознавание на устройстве, возможны ошибки", color = Ink, fontSize = 12.sp)
-            if (speech.text.isBlank()) Text("Слушаю вокал… Первые строки появятся по мере воспроизведения.", color = Ink)
-            else Text(speech.text, Modifier.fillMaxWidth().heightIn(max = 360.dp)
-                .verticalScroll(rememberScrollState()), fontSize = 21.sp, fontFamily = labelFont)
-        }
         verses.isEmpty() -> TextButton({ retry++ }) { Text("Текст пока недоступен · Повторить", color = Ink) }
         else -> {
             val state = rememberLazyListState()
@@ -518,6 +510,11 @@ private fun QueuePanel(vm: Model, player: Player) {
                     Text(item.mediaMetadata.artist?.toString().orEmpty(), color = Ink, fontSize = 13.sp, maxLines = 1)
                 }
                 if (item.isAutomatic()) Text("Подбор XMP", color = Red, fontSize = 12.sp)
+                if (!item.mediaId.startsWith("stream-")) {
+                    Spacer(Modifier.width(8.dp))
+                    val id = item.replacementId() ?: item.mediaId
+                    ServiceBadge(parseTrackKey(id)?.first ?: "ya".takeIf { id.startsWith("ym-") })
+                }
             }
         }
     }

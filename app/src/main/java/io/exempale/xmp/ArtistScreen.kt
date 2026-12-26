@@ -66,6 +66,7 @@ fun ArtistRow(artist: Performer, open: () -> Unit) {
             )
             Text("Артист", color = Ink, fontSize = 12.sp)
         }
+        ServiceBadge(artist.source.takeIf { artist.id != null })
         Icon(Icons.Outlined.ChevronRight, null, tint = Ink)
     }
 }
@@ -111,7 +112,7 @@ fun ArtistScreen(
     }
     val artist = page?.artist?.let {
         it.copy(name = it.name.takeUnless { name -> name.isBlank() || name == it.id } ?: requested.name,
-            photo = it.photo ?: requested.photo)
+            photo = it.photo ?: requested.photo, source = requested.source.ifBlank { Sources.YANDEX })
     } ?: requested
     val tracks =
         remember(page, library) {
@@ -169,7 +170,17 @@ fun ArtistScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    ArtistPhoto(artist, 138)
+                    Box {
+                        ArtistPhoto(artist, 138)
+                        if (!loading || artist.id != null) {
+                            Box(
+                                Modifier.align(Alignment.BottomEnd).padding(3.dp)
+                                    .background(Panel, CircleShape).padding(7.dp)
+                            ) {
+                                ServiceBadge(artist.source.takeIf { page != null || artist.id != null })
+                            }
+                        }
+                    }
                     Text(
                         artist.name,
                         fontWeight = FontWeight.Bold,
@@ -356,6 +367,7 @@ private fun ArtistTrackRow(song: Song, like: () -> Unit, more: () -> Unit, play:
                 color = Ink, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
+        TrackBadge(track)
         HeartButton(track.liked, like)
         Btn(Icons.Outlined.MoreVert, "Действия", action = more)
     }

@@ -298,6 +298,7 @@ fun DiscoveryScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        TrackBadge(t)
                         HeartButton(t.liked) { vm.toggleSong(song) }
                         Btn(Icons.Outlined.MoreVert, "Действия") { more(song) }
                     }

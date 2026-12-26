@@ -576,6 +576,9 @@ fun PlayerScreen(
                         ArtistLinks(vm, track, p, 16)
                     }
                 }
+                val replacement = p.currentMediaItem?.replacementId()
+                if (replacement != null) ServiceBadge(parseTrackKey(replacement)?.first)
+                else s?.track?.let { TrackBadge(it) }
                 if (s?.track?.id?.startsWith("stream-podcast-") != true)
                     HeartButton(s?.track?.liked == true, like)
             }

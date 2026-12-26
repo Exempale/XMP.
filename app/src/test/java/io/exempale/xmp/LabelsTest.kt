@@ -51,23 +51,37 @@ class LabelsTest {
         }
     }
 
-    @Test fun resampleStereoWithoutChangingPlaybackBuffer() {
-        val chunks = mutableListOf<FloatArray>()
-        val samples = VoiceSamples { chunks.add(it) }
-        val data = java.nio.ByteBuffer.allocate(44100 * 4).order(java.nio.ByteOrder.nativeOrder())
-        repeat(44100) { data.putShort(16384); data.putShort(0) }
-        data.flip()
-        repeat(12) { samples.accept(data, 44100, 2) }
-        assertEquals(0, data.position())
-        assertEquals(192000, chunks.single().size)
-        assertTrue(chunks.single().all { it == .25f })
+    @Test fun missingLyricsStayEmpty() = kotlinx.coroutines.runBlocking {
+        val session = LyricsSession(this) { emptyList() }
+        session.enabled = true
+        session.start(Track("id", "Title", "Artist"))
+        assertTrue(requireNotNull(session.existing("id")).await().isEmpty())
     }
 
-    @Test fun retainShortFinalPhrase() {
-        val chunks = mutableListOf<FloatArray>()
-        val samples = VoiceSamples { chunks.add(it) }
-        samples.accept(java.nio.ByteBuffer.allocate(48000 * 2 * 3), 48000, 1)
-        samples.finish()
-        assertEquals(48000, chunks.single().size)
+    @Test fun preloadOnceAndClearOnTrackChange() = kotlinx.coroutines.runBlocking {
+        var requests = 0
+        val session = LyricsSession(this) {
+            requests++
+            listOf(Verse(null, it.title))
+        }
+        val track = Track("id", "Title", "Artist")
+        session.start(track)
+        assertNull(session.existing("id"))
+        session.enabled = true
+        session.start(track)
+        session.start(track)
+        assertEquals("Title", requireNotNull(session.existing("id")).await().single().words)
+        assertEquals(1, requests)
+        session.start(track.copy(id = "next"))
+        assertNull(session.existing("id"))
+        session.stop()
+        assertNull(session.existing("next"))
+    }
+
+    @Test fun badgeRequiresCatalogIdentity() {
+        val file = Track("local", "Song", "Artist")
+        assertNull(file.badgeSource())
+        for (src in listOf("ya", "yt", "sc", "sp"))
+            assertEquals(src, file.copy(source = src, remote = "42").badgeSource())
     }
 }

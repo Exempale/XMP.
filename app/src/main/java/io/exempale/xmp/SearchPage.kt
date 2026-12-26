@@ -108,7 +108,11 @@ fun serviceLabel(source: String) =
 
 /** Значок источника композиции. */
 @Composable
-internal fun ServiceBadge(source: String) {
+internal fun ServiceBadge(source: String?) {
+    if (source == null) {
+        Icon(Icons.Outlined.PhoneAndroid, "На устройстве", Modifier.size(20.dp), tint = Ink)
+        return
+    }
     val icon = when (source) {
         Sources.YANDEX -> R.drawable.service_ya
         Sources.SOUNDCLOUD -> R.drawable.service_sc
@@ -526,10 +530,8 @@ fun SearchPage(vm: Model, library: List<Song>, scan: () -> Unit, more: (Song) ->
                                         }
                                     }
                                     if (t.ms > 0) Text(" · "+clock(t.ms),color = Ink,fontSize = 13.sp)
-                                    if (t.remote != null && (combined || t.source != Sources.YANDEX)) {
-                                        Spacer(Modifier.width(7.dp))
-                                        ServiceBadge(t.source)
-                                    }
+                                    Spacer(Modifier.width(7.dp))
+                                    TrackBadge(t)
                                 }
                             }
                             HeartButton(t.liked) { vm.toggleSong(song) }
@@ -617,4 +619,11 @@ internal fun Section(title: String, action: String = "", click: () -> Unit = {})
         Text(title, Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         if (action.isNotEmpty()) TextButton(click) { Text(action, color = Red, fontSize = 13.sp) }
     }
+}
+
+internal fun Track.badgeSource(): String? = source.takeIf { remote != null }
+
+@Composable
+internal fun TrackBadge(track: Track) {
+    if (!track.id.startsWith("stream-")) ServiceBadge(track.badgeSource())
 }

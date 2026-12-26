@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.first
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class Reactive(c: Context) : DefaultRenderersFactory(c) {
-    @Volatile internal var lyrics: LyricsSession? = null
     override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,
@@ -24,21 +23,16 @@ class Reactive(c: Context) : DefaultRenderersFactory(c) {
             TeeAudioProcessor(
                 object : TeeAudioProcessor.AudioBufferSink {
                     var pcm = false
-                    var rate = 0
-                    var channels = 0
                     var at = 0L
                     var low = 0f
 
                     override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
                         pcm = encoding == 2
-                        rate = sampleRateHz
-                        channels = channelCount
                         low = 0f
                     }
 
                     override fun handleBuffer(buffer: ByteBuffer) {
                         if (Audio.saving) return
-                        if (pcm) lyrics?.accept(buffer, rate, channels)
                         val time = android.os.SystemClock.elapsedRealtime()
                         if (!pcm || time - at < 32) return
                         at = time

@@ -332,12 +332,6 @@ fun Settings(vm: Model, status: String, all: List<Song>, statsOpen: () -> Unit) 
                     vm.setting(autoLyricsKey.name, it)
                 }
                 Text("При старте трека XMP отправляет в LRCLIB название и исполнителя для поиска текста.", color = Ink, fontSize = 12.sp)
-                if (config[autoLyricsKey] != false) {
-                    ProfileSwitch("Распознавание Whisper", config[voiceLyricsKey] != false) {
-                        vm.setting(voiceLyricsKey.name, it)
-                    }
-                    Text("Если текста нет, XMP распознаёт вокал на устройстве. Возможны ошибки и повышенный расход батареи. При энергосбережении распознавание отключается.", color = Ink, fontSize = 12.sp)
-                }
                 ProfileSwitch("Автозамена источника", config[replacementKey] != false) {
                     vm.setting(replacementKey.name, it)
                 }
